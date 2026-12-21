@@ -26,7 +26,7 @@ import {
   setCachedProfile,
 } from "@/lib/api";
 import { trackEvent } from "@/lib/event-tracker";
-import { logDetailImpression } from "@/lib/impression-tracker";
+import { logDetailImpression, pendingImpressions } from "@/lib/impression-tracker";
 import type { CompanyProfile } from "@/lib/rfp-matching";
 
 // Save state is server-persisted via match_state. Toggling Save on this
@@ -541,7 +541,8 @@ export default function RfpDetailPage() {
     });
     setSaveBusy(true);
     try {
-      await setRfpStatus(rfpId, wasSaved ? null : "saved");
+      await pendingImpressions();
+      await setRfpStatus(rfpId, wasSaved ? null : "saved", tab);
       // Server route emits rfp_saved / rfp_unsaved events; no client trackEvent.
     } catch (err) {
       setSavedIds((prev) => {
@@ -554,7 +555,7 @@ export default function RfpDetailPage() {
     } finally {
       setSaveBusy(false);
     }
-  }, [rfpId, savedIds, saveBusy]);
+  }, [rfpId, savedIds, saveBusy, tab]);
 
   const handleSubmitMatchFeedback = useCallback(
     async (rating: "good" | "bad") => {
@@ -569,7 +570,9 @@ export default function RfpDetailPage() {
       }
       setFeedbackSaving(true);
       try {
+        await pendingImpressions();
         await updateUserRfpStatus({
+          track: tab,
           submit_match_feedback: {
             rfp_id: rfpId,
             rating,
@@ -587,7 +590,7 @@ export default function RfpDetailPage() {
         setFeedbackSaving(false);
       }
     },
-    [rfpId, data, matchRating, savedMatchReason, matchReason],
+    [rfpId, data, matchRating, savedMatchReason, matchReason, tab],
   );
 
   const handleRemoveMatchFeedback = useCallback(async () => {
@@ -599,14 +602,15 @@ export default function RfpDetailPage() {
     setSavedMatchReason("");
     setFeedbackError(null);
     try {
-      await updateUserRfpStatus({ remove_match_feedback: rfpId });
+      await pendingImpressions();
+      await updateUserRfpStatus({ remove_match_feedback: rfpId, track: tab });
     } catch (err) {
       setMatchRating(previousRating);
       setSavedMatchReason(previousReason);
       setMatchReason(previousReason);
       setFeedbackError(err instanceof Error ? err.message : "Failed to remove feedback");
     }
-  }, [rfpId, matchRating, savedMatchReason]);
+  }, [rfpId, matchRating, savedMatchReason, tab]);
 
   const handleSaveReason = useCallback(async () => {
     if (!rfpId || !data || matchRating !== "bad") return;
@@ -615,7 +619,9 @@ export default function RfpDetailPage() {
     setFeedbackSaving(true);
     setFeedbackError(null);
     try {
+      await pendingImpressions();
       await updateUserRfpStatus({
+        track: tab,
         submit_match_feedback: {
           rfp_id: rfpId,
           rating: "bad",
@@ -630,7 +636,7 @@ export default function RfpDetailPage() {
     } finally {
       setFeedbackSaving(false);
     }
-  }, [rfpId, data, matchRating, matchReason, savedMatchReason]);
+  }, [rfpId, data, matchRating, matchReason, savedMatchReason, tab]);
 
   if (loading) {
     return (

@@ -25,6 +25,13 @@ export interface ShownItem {
   position: number | null;
 }
 
+/** Which score and breakdown the user was looking at. */
+export type MatchTrack = "prime" | "sub";
+
+export function parseTrack(v: unknown): MatchTrack | undefined {
+  return v === "prime" || v === "sub" ? v : undefined;
+}
+
 export type MatchOutcome =
   | "saved"
   | "in_progress"
@@ -159,8 +166,9 @@ export async function logMatchImpressions(
 }
 
 /**
- * Log a user action. Linked to the latest list impression of the RFP (which
- * has a position), else the latest detail-page one, else unlinked.
+ * Log a user action, linked to the impression it followed. Prefers the track
+ * the user was viewing (if the caller knows it), then list impressions (which
+ * have a position), then the latest. Unlinked if there is no impression.
  */
 export async function logMatchOutcome(o: {
   userId: string;
@@ -168,13 +176,23 @@ export async function logMatchOutcome(o: {
   outcome: MatchOutcome;
   outcomeAt: Date;
   reason?: string;
+  track?: MatchTrack;
 }): Promise<void> {
   try {
+    const { surface } = matchImpressions;
+    const viewedTrack = {
+      prime: sql`${surface} IN ('matches', 'detail') DESC`,
+      sub: sql`${surface} IN ('matches_sub', 'detail_sub') DESC`,
+    };
     const [impression] = await db
       .select({ id: matchImpressions.id })
       .from(matchImpressions)
       .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
-      .orderBy(sql`${matchImpressions.surface} IN ('matches', 'matches_sub') DESC`, desc(matchImpressions.shownAt))
+      .orderBy(
+        ...(o.track ? [viewedTrack[o.track]] : []),
+        sql`${surface} IN ('matches', 'matches_sub') DESC`,
+        desc(matchImpressions.shownAt),
+      )
       .limit(1);
     await db.insert(matchOutcomes).values({
       impressionId: impression?.id ?? null,

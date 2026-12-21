@@ -434,6 +434,8 @@ export async function updateUserRfpStatus(payload: {
   save_generated_proposal?: { rfp_id: string; content: string };
   submit_match_feedback?: { rfp_id: string; rating: "good" | "bad"; reason?: string; match_score: number; match_tier: string };
   remove_match_feedback?: string;
+  /** Match track on screen, so the learning log links to the right impression. */
+  track?: "prime" | "sub";
 }): Promise<UserRfpStatusResponse> {
   const res = await fetch("/api/user/rfp-status/", {
     method: "PATCH",
@@ -455,8 +457,9 @@ export async function updateUserRfpStatus(payload: {
 export async function setRfpStatus(
   rfpId: string,
   status: PipelineStatus | null,
+  track?: "prime" | "sub",
 ): Promise<UserRfpStatusResponse> {
-  return updateUserRfpStatus({ set_status: { rfp_id: rfpId, status } });
+  return updateUserRfpStatus({ set_status: { rfp_id: rfpId, status }, track });
 }
 
 // ── Tasks ──

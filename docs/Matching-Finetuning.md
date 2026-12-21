@@ -50,7 +50,7 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 - **Extra columns:** `soft_bonus` (added after the weighted average), `tier`, `sub_score` and `rfp_deadline`. When `gates_passed` is false, `score_total` is 0 and says nothing about the weights.
 - **Stale rows are skipped.** The page sends back a key identifying the exact result it displayed. If a rescore changed any logged feature before the write, the row is dropped.
 - **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
-- **Attribution:** an outcome links to the latest list impression of that RFP, else the latest `detail` one, else null.
+- **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Null if there is no impression.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
 - **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
 

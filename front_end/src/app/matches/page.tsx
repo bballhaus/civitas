@@ -457,6 +457,8 @@ function MatchCard({
     m.pipelineStatus !== "saved" &&
     m.pipelineStatus !== "none";
 
+  const track = subMode ? "sub" : "prime";
+
   const toggleSave = async () => {
     if (hasActivePipelineStage) return;
     setBusySave(true);
@@ -472,6 +474,7 @@ function MatchCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           set_status: { rfp_id: m.rfpId, status: nextSaved ? "saved" : null },
+          track,
         }),
       });
       if (!res.ok) throw new Error("Failed to update status");
@@ -500,7 +503,7 @@ function MatchCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
           removing
-            ? { remove_match_feedback: m.rfpId }
+            ? { remove_match_feedback: m.rfpId, track }
             : {
                 submit_match_feedback: {
                   rfp_id: m.rfpId,
@@ -509,6 +512,7 @@ function MatchCard({
                   match_score: displayScore,
                   match_tier: m.tier,
                 },
+                track,
               },
         ),
       });

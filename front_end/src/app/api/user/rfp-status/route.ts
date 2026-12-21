@@ -20,7 +20,7 @@ import {
 import { seedDefaultTasks } from "@/db/queries/rfp-tasks";
 import { saveGeneratedPoe, saveGeneratedProposal } from "@/lib/rfp-status";
 import { recordEvent } from "@/lib/event-log";
-import { logMatchOutcome, outcomeForStatus } from "@/lib/match-learning-log";
+import { logMatchOutcome, outcomeForStatus, parseTrack } from "@/lib/match-learning-log";
 import type { ServerEventType } from "@/lib/events";
 
 const RFP_ID_PATTERN = /^[\w\-.:]{1,200}$/;
@@ -63,6 +63,8 @@ export async function PATCH(request: Request) {
       save_generated_poe,
       save_generated_proposal,
     } = data;
+    // Optional: the match track ("prime" | "sub") on screen during the action.
+    const track = parseTrack(data.track);
 
     if (
       !set_status &&
@@ -111,6 +113,7 @@ export async function PATCH(request: Request) {
           rfpId: id,
           outcome: outcomeForStatus(status as PipelineStatus | null),
           outcomeAt,
+          track,
         }),
       );
     }
@@ -148,6 +151,7 @@ export async function PATCH(request: Request) {
             outcome: rating === "good" ? "thumbs_up" : "thumbs_down",
             outcomeAt,
             reason: typeof reason === "string" ? reason : undefined,
+            track,
           }),
         );
       }
@@ -160,7 +164,7 @@ export async function PATCH(request: Request) {
         void recordEvent(user.username, "match_feedback_removed", { rfpId: id });
         const outcomeAt = new Date();
         after(() =>
-          logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt }),
+          logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt, track }),
         );
       }
     }

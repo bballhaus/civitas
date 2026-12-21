@@ -130,9 +130,19 @@ export function observeImpression(el: Element, card: ShownCard): () => void {
 }
 
 /**
+ * Wait for impressions already being sent, so an outcome can link to them.
+ * Never rejects, and gives up after a second.
+ */
+export async function pendingImpressions(): Promise<void> {
+  await Promise.race([
+    Promise.all(pendingSends),
+    new Promise<void>((resolve) => setTimeout(resolve, CONFIRM_TIMEOUT_MS)),
+  ]);
+}
+
+/**
  * Call before saving or rating from a card, so the impression is stored first
  * and the outcome can link to it. Acting on a card counts as having seen it.
- * Never rejects, and gives up waiting after a second.
  */
 export async function confirmImpression(el: Element | null): Promise<void> {
   if (!el) return;
@@ -140,10 +150,7 @@ export async function confirmImpression(el: Element | null): Promise<void> {
   markShown(el);
   flush();
   // Includes a batch the timer sent just before the click.
-  await Promise.race([
-    Promise.all(pendingSends),
-    new Promise<void>((resolve) => setTimeout(resolve, CONFIRM_TIMEOUT_MS)),
-  ]);
+  await pendingImpressions();
 }
 
 /** Call when the list page unmounts. */
