@@ -68,3 +68,13 @@ export async function consumeAccountToken(
     .catch(() => {});
   return row;
 }
+
+/**
+ * Drop every outstanding token for a user. Called whenever the account's
+ * credentials change (password reset or change, email change), so a link
+ * issued before the change cannot be used after it: a reset link sitting in
+ * the old inbox, or an email-change link requested before a reset.
+ */
+export async function deleteAccountTokens(userId: string): Promise<void> {
+  await db.delete(accountTokens).where(eq(accountTokens.userId, userId));
+}

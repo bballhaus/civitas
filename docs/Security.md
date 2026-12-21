@@ -71,13 +71,17 @@ Session JWTs carry the `users.session_version` they were issued under. `getAuthe
 ### Account Self-Service
 
 From the Account section of the profile page, each gated on the current password where it changes or destroys something:
-- **Change email:** a confirmation link goes to the new address (24-hour, single-use token in `account_tokens`); the address changes only when it is opened, and the old address is notified.
-- **Download my data:** `/api/auth/export/` returns the user's rows as JSON, without password hashes or embeddings.
-- **Delete account:** removes the `users` row (every user-owned table cascades) and then the user's S3 objects. S3 cleanup is best effort and failures are logged. KPI events already written to DynamoDB are not removed.
+- **Change email:** a confirmation link goes to the new address (24-hour, single-use token in `account_tokens`); the address changes only when the button on the confirmation page is pressed, and the old address is notified.
+- **Download my data:** `/api/auth/export/` returns the user's rows as JSON, including match history and named fields from the legacy S3 JSON, without password hashes, tokens or embeddings.
+- **Delete account:** first purges the user's S3 objects, then removes the `users` row (every user-owned table cascades). The bucket is versioned, so the purge lists and deletes every version and delete marker (`purgeObjectVersions` in `lib/s3.ts`); it needs `s3:ListBucketVersions` and `s3:DeleteObjectVersion`. If the purge fails, the account is left intact and the request returns 503, so a username is never released while its legacy JSON still exists. An upload that finishes after its account is gone removes its own file. KPI events already written to DynamoDB are not removed.
+
+Any change of credentials (password change or reset, email change) deletes all of the user's outstanding `account_tokens`, so a link issued before the change stops working.
+
+Emailed links that change something (email confirmation, unsubscribe) open a page with a confirm button; the change is a POST. A GET never mutates, because mail scanners and link previews fetch links on their own.
 
 ### Unsubscribe
 
-Daily roundup emails carry a signed, non-expiring unsubscribe link and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058). The token has a `purpose` claim and no username, so it can never be used as a session.
+Daily roundup emails carry a signed, non-expiring unsubscribe link (to the `/unsubscribe` confirm page) and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058). The token has a `purpose` claim and no username, so it can never be used as a session.
 
 ### Email Verification
 

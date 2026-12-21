@@ -7,7 +7,9 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   ListObjectsV2Command,
+  ListObjectVersionsCommand,
 } from "@aws-sdk/client-s3";
 import { config } from "./config";
 
@@ -174,5 +176,83 @@ export async function putObjectJSONIfMatch(
     }
     console.warn(`S3 putObjectJSONIfMatch failed for key=${key}:`, err);
     return false;
+  }
+}
+
+// ── Permanent deletion ──
+
+/**
+ * Permanently remove objects, including every stored version.
+ *
+ * The bucket is versioned, so `deleteObject` only adds a delete marker and
+ * the content stays retrievable as a noncurrent version. This lists every
+ * version and delete marker and deletes each by version id. Use it where the
+ * data has to be gone (account deletion), not for routine cleanup.
+ *
+ * `target.key` matches exactly one key; `target.prefix` matches everything
+ * under it (pass a trailing slash so `uploads/12/` cannot match
+ * `uploads/123/`). Returns how many versions were removed. Throws if S3
+ * cannot be listed or refuses any delete, so callers can tell "gone" from
+ * "still there".
+ */
+export async function purgeObjectVersions(
+  target: { key: string } | { prefix: string },
+): Promise<number> {
+  const client = getS3Client();
+  const Bucket = config.aws.s3Bucket;
+  const prefix = "key" in target ? target.key : target.prefix;
+  const exactKey = "key" in target ? target.key : null;
+  if (!prefix) throw new Error("purgeObjectVersions: empty key or prefix");
+
+  let removed = 0;
+  let KeyMarker: string | undefined;
+  let VersionIdMarker: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectVersionsCommand({ Bucket, Prefix: prefix, KeyMarker, VersionIdMarker }),
+    );
+    const found = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+      .filter((v) => v.Key && (exactKey === null || v.Key === exactKey))
+      .map((v) => ({ Key: v.Key!, VersionId: v.VersionId }));
+
+    if (found.length > 0) {
+      // A page holds at most 1000 entries, which is also DeleteObjects' limit.
+      const result = await client.send(
+        new DeleteObjectsCommand({ Bucket, Delete: { Objects: found, Quiet: true } }),
+      );
+      if (result.Errors && result.Errors.length > 0) {
+        const first = result.Errors[0];
+        throw new Error(
+          `S3 refused to delete ${result.Errors.length} object version(s), e.g. ${first.Key}: ${first.Code}`,
+        );
+      }
+      removed += found.length;
+    }
+
+    KeyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+    VersionIdMarker = page.IsTruncated ? page.NextVersionIdMarker : undefined;
+  } while (KeyMarker);
+
+  return removed;
+}
+
+/**
+ * Read a JSON object, distinguishing "does not exist" (null) from "could not
+ * be read" (throws). The other getters here return null for both.
+ */
+export async function getObjectJSONStrict<T = Record<string, unknown>>(
+  key: string,
+): Promise<T | null> {
+  try {
+    const resp = await getS3Client().send(
+      new GetObjectCommand({ Bucket: config.aws.s3Bucket, Key: key }),
+    );
+    const body = await resp.Body?.transformToString("utf-8");
+    return body ? (JSON.parse(body) as T) : null;
+  } catch (err: unknown) {
+    if (err instanceof Error && (err.name === "NoSuchKey" || err.name === "NotFound")) {
+      return null;
+    }
+    throw err;
   }
 }

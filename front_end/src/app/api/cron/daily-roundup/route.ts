@@ -187,10 +187,12 @@ async function runRoundup() {
       detailUrl: `${origin}/matches/${encodeURIComponent(rfp.id)}`,
     }));
 
-    const unsubscribeUrl = `${origin}/api/email/unsubscribe?token=${encodeURIComponent(
+    const ok = await sendDailyRoundupEmail(
+      c.email,
+      items,
+      origin,
       await signUnsubscribeToken(c.userId),
-    )}`;
-    const ok = await sendDailyRoundupEmail(c.email, items, origin, unsubscribeUrl);
+    );
     if (!ok) continue;
 
     await db

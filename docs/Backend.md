@@ -221,10 +221,10 @@ columns added since the original spec:
 | POST | `/api/auth/reset-password/` | Token | Redeem the token, apply new password, sign out all sessions |
 | POST | `/api/auth/logout-all/` | Cookie | Sign out of all devices (bumps `users.session_version`) |
 | POST | `/api/auth/change-email/` | Cookie | Requires current password; emails a confirmation link to the new address |
-| GET | `/api/auth/confirm-email-change/` | Token | Apply the email change, notify the old address |
+| POST | `/api/auth/confirm-email-change/` | Token | Apply the email change, notify the old address (GET only redirects to the confirm page) |
 | GET | `/api/auth/export/` | Cookie | Download the account's data as JSON |
-| POST | `/api/auth/delete-account/` | Cookie | Requires current password; deletes the user's rows and S3 files |
-| GET, POST | `/api/email/unsubscribe/` | Token | Turn off the daily roundup from the email's signed link |
+| POST | `/api/auth/delete-account/` | Cookie | Requires current password; purges the user's S3 files (all versions), then deletes their rows |
+| POST | `/api/email/unsubscribe/` | Token | Turn off the daily roundup from the email's signed link (GET only redirects to the confirm page) |
 
 Auth responses set `Cache-Control: no-store`.
 

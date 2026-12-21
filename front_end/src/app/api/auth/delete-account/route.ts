@@ -4,7 +4,7 @@
 import { NextResponse } from "next/server";
 import { clearAuthCookie, getAuthenticatedUser, verifyPassword } from "@/lib/auth";
 import { getUserById } from "@/db/queries/users";
-import { deleteAccount } from "@/lib/account-deletion";
+import { AccountFilesError, deleteAccount } from "@/lib/account-deletion";
 import { logSecurityEvent } from "@/lib/security-log";
 import { recordEvent, recordError } from "@/lib/event-log";
 
@@ -32,23 +32,33 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Current password is incorrect." }, { status: 400 });
     }
 
-    const { s3Failures } = await deleteAccount(user);
+    try {
+      await deleteAccount(user);
+    } catch (err) {
+      if (!(err instanceof AccountFilesError)) throw err;
+      // Files are still in S3, so the account was deliberately left alone.
+      console.error("Delete account: file purge failed:", err.cause);
+      recordError(user.username, {
+        source: "api/auth/delete-account",
+        code: "S3_PURGE_FAILED",
+        message: err.cause instanceof Error ? err.cause.message : String(err.cause),
+        statusCode: 503,
+      });
+      return NextResponse.json(
+        {
+          error:
+            "We couldn't delete your stored files, so your account was not deleted. Please try again in a few minutes.",
+        },
+        { status: 503 },
+      );
+    }
 
     logSecurityEvent({
       type: "account_deleted",
       username: user.username,
       ip: request.headers.get("x-forwarded-for") || undefined,
-      details: s3Failures > 0 ? `${s3Failures} S3 object(s) failed to delete` : undefined,
     });
     void recordEvent(user.username, "account_deleted");
-    if (s3Failures > 0) {
-      recordError(user.username, {
-        source: "api/auth/delete-account",
-        code: "S3_CLEANUP_INCOMPLETE",
-        message: `${s3Failures} S3 object(s) failed to delete for user ${user.id}`,
-        statusCode: 200,
-      });
-    }
 
     const response = NextResponse.json({ message: "Your account has been deleted." });
     clearAuthCookie(response);

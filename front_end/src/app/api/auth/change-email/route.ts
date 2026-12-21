@@ -47,7 +47,11 @@ export async function POST(request: Request) {
     if (newEmail === user.email) {
       return NextResponse.json({ error: "That is already your email." }, { status: 400 });
     }
-    if ((await getUserByEmail(newEmail)) || (await getPendingUserByEmail(newEmail))) {
+    // An unexpired signup reserves its address; an expired one can no longer
+    // become an account, so it must not block the change.
+    const pending = await getPendingUserByEmail(newEmail);
+    const reserved = pending !== null && pending.expiresAt.getTime() > Date.now();
+    if ((await getUserByEmail(newEmail)) || reserved) {
       return NextResponse.json(
         { error: "An account with that email already exists." },
         { status: 400 },

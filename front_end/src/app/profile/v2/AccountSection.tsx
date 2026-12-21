@@ -5,7 +5,7 @@
 // profile, so it sits outside EditableSection and each action saves on its
 // own.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   changePassword,
@@ -31,19 +31,6 @@ const primaryBtn =
 const dangerBtn =
   "px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold shadow-sm shadow-red-600/25 hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors";
 
-// Result of the emailed confirmation link, passed back as ?email_change=...
-const EMAIL_CHANGE_NOTICES: Record<string, { ok: boolean; text: string }> = {
-  done: { ok: true, text: "Your email has been changed." },
-  invalid: {
-    ok: false,
-    text: "That confirmation link is invalid or has expired. Request the change again.",
-  },
-  taken: {
-    ok: false,
-    text: "That email now belongs to another account, so it wasn't changed.",
-  },
-};
-
 type Panel = "email" | "password" | "signout" | "delete" | null;
 
 function errorText(err: unknown, fallback: string): string {
@@ -52,21 +39,7 @@ function errorText(err: unknown, fallback: string): string {
 
 export function AccountSection({ account }: { account: AccountInfo | null }) {
   const [panel, setPanel] = useState<Panel>(null);
-  // Outcome of an email-change link (?email_change=...). Reading the URL in
-  // the initializer is safe: this section only mounts in the browser, after
-  // the profile has loaded.
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(() => {
-    const result = new URLSearchParams(window.location.search).get("email_change");
-    return result ? (EMAIL_CHANGE_NOTICES[result] ?? null) : null;
-  });
-
-  // Drop the parameter from the URL so a refresh doesn't repeat the notice.
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has("email_change")) return;
-    url.searchParams.delete("email_change");
-    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-  }, []);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const open = (next: Panel) => {
     setNotice(null);

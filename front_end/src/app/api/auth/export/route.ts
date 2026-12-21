@@ -5,7 +5,16 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
-import { claims, contracts, generatedDocuments, matchState, rfpTasks } from "@/db/schema";
+import {
+  claims,
+  contracts,
+  generatedDocuments,
+  matchImpressions,
+  matchOutcomes,
+  matchState,
+  rfpTasks,
+} from "@/db/schema";
+import { getUserData } from "@/lib/user-data";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { getUserById } from "@/db/queries/users";
 import { getFullProfile } from "@/db/queries/profile";
@@ -35,14 +44,28 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
-  const [profile, contractRows, claimRows, matchRows, taskRows, documentRows] =
-    await Promise.all([
+  const [
+    profile,
+    contractRows,
+    claimRows,
+    matchRows,
+    taskRows,
+    documentRows,
+    impressionRows,
+    outcomeRows,
+    legacy,
+  ] = await Promise.all([
       getFullProfile(user.id),
       db.select().from(contracts).where(eq(contracts.userId, user.id)),
       db.select().from(claims).where(eq(claims.userId, user.id)),
       db.select().from(matchState).where(eq(matchState.userId, user.id)),
       db.select().from(rfpTasks).where(eq(rfpTasks.userId, user.id)),
       db.select().from(generatedDocuments).where(eq(generatedDocuments.userId, user.id)),
+      db.select().from(matchImpressions).where(eq(matchImpressions.userId, user.id)),
+      db.select().from(matchOutcomes).where(eq(matchOutcomes.userId, user.id)),
+      // Pre-Postgres per-user JSON, which some routes still read as a
+      // fallback. Not every account has one.
+      getUserData(user.username).catch(() => null),
     ]);
 
   const data = withoutEmbeddings({
@@ -59,6 +82,16 @@ export async function GET(request: Request) {
     rfpActivity: matchRows,
     tasks: taskRows,
     generatedDocuments: documentRows,
+    matchHistory: { impressions: impressionRows, outcomes: outcomeRows },
+    // Named fields only. The legacy file also holds password hashes and old
+    // tokens, which must never be exported.
+    legacy: legacy
+      ? {
+          profile: legacy.profile ?? null,
+          generatedPlansByRfp: legacy.generated_poe_by_rfp ?? {},
+          generatedProposalsByRfp: legacy.generated_proposal_by_rfp ?? {},
+        }
+      : null,
   });
 
   logSecurityEvent({

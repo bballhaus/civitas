@@ -5,7 +5,7 @@
 
 import { NextResponse } from "next/server";
 import { hashPassword, validatePassword } from "@/lib/auth";
-import { consumeAccountToken } from "@/db/queries/account-tokens";
+import { consumeAccountToken, deleteAccountTokens } from "@/db/queries/account-tokens";
 import { getUserById, updatePasswordHash, bumpSessionVersion } from "@/db/queries/users";
 import { logSecurityEvent } from "@/lib/security-log";
 import { recordEvent, recordError } from "@/lib/event-log";
@@ -40,6 +40,8 @@ export async function POST(request: Request) {
 
     await updatePasswordHash(user.id, await hashPassword(newPassword));
     await bumpSessionVersion(user.id);
+    // Also cancels any email-change link requested before the reset.
+    await deleteAccountTokens(user.id);
 
     logSecurityEvent({
       type: "password_reset_complete",

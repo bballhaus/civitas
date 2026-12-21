@@ -105,9 +105,14 @@ export async function sendDailyRoundupEmail(
   email: string,
   rfps: RoundupRfp[],
   appOrigin: string,
-  /** Signed one-click link that turns the roundup off without signing in. */
-  unsubscribeUrl: string,
+  /** Signed token that turns the roundup off without signing in. */
+  unsubscribeToken: string,
 ): Promise<boolean> {
+  const tokenParam = encodeURIComponent(unsubscribeToken);
+  // The visible link opens a page with a confirm button. The header URL is
+  // the API endpoint mail clients POST to for one-click unsubscribe.
+  const unsubscribeUrl = `${appOrigin}/unsubscribe?token=${tokenParam}`;
+  const oneClickUrl = `${appOrigin}/api/email/unsubscribe?token=${tokenParam}`;
   const subject =
     rfps.length === 1
       ? "1 new RFP match this morning"
@@ -163,7 +168,7 @@ export async function sendDailyRoundupEmail(
     // Lets Gmail, Apple Mail and others show their own Unsubscribe button
     // (RFC 8058 one-click).
     headers: {
-      "List-Unsubscribe": `<${unsubscribeUrl}>`,
+      "List-Unsubscribe": `<${oneClickUrl}>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     },
     textBody: textLines.join("\n"),
@@ -230,7 +235,7 @@ export async function sendEmailChangeConfirmation(
   token: string,
   origin: string,
 ): Promise<boolean> {
-  const confirmUrl = `${origin}/api/auth/confirm-email-change?token=${encodeURIComponent(token)}`;
+  const confirmUrl = `${origin}/confirm-email-change?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: newEmail,

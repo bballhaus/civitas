@@ -1,9 +1,11 @@
 // Unsubscribe from the daily roundup via the signed link in the email.
 //
-// GET  — the visible link in the email; turns the roundup off and shows a
-//        confirmation page.
-// POST — RFC 8058 one-click unsubscribe, which mail clients call directly
-//        from their own "Unsubscribe" button (List-Unsubscribe-Post header).
+// POST — turns the roundup off. Called by the button on the /unsubscribe
+//        page (the visible link in the email) and by mail clients' own
+//        "Unsubscribe" button (RFC 8058 one-click, List-Unsubscribe-Post).
+// GET  — changes nothing; it only forwards to the /unsubscribe page. Mail
+//        scanners and link previews fetch links with GET, so a GET that
+//        unsubscribed would do it without anyone clicking.
 //
 // No session is needed: the token proves the request came from the email.
 
@@ -36,9 +38,9 @@ async function unsubscribe(request: Request): Promise<boolean> {
 }
 
 export async function GET(request: Request) {
-  const ok = await unsubscribe(request);
+  const token = new URL(request.url).searchParams.get("token") ?? "";
   return NextResponse.redirect(
-    new URL(ok ? "/unsubscribed" : "/unsubscribed?error=1", request.url),
+    new URL(`/unsubscribe?token=${encodeURIComponent(token)}`, request.url),
   );
 }
 

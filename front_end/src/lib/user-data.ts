@@ -90,6 +90,11 @@ function userKey(username: string): string {
   return `${USER_DATA_PREFIX}${encodeURIComponent(username)}.json`;
 }
 
+/** S3 key of a user's legacy JSON file. */
+export function userDataKey(username: string): string {
+  return userKey(username);
+}
+
 // Short-lived cache to avoid repeated S3 reads within the same request flow.
 // Each API request typically reads user data 2-3 times (auth check + profile + status).
 const userCache = new Map<string, { data: UserData; etag: string | null; expiresAt: number }>();
