@@ -2764,3 +2764,21 @@ class TestSAMGovScraper:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestMergeExtractionNulls:
+    """A null from the LLM must not cost us the rest of the extraction."""
+
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_null_fields_keep_other_data(self, count):
+        from webscraping.v2.models import AttachmentExtraction
+        from webscraping.v2.pipeline.enrich import merge_extractions
+        ext = {
+            "key_requirements_summary": None,
+            "certifications_required": None,
+            "licenses_required": ["CSLB Class A"],
+        }
+        result = AttachmentExtraction(**merge_extractions([ext] * count))
+        assert result.key_requirements_summary == "Unknown"
+        assert result.licenses_required == ["CSLB Class A"]
+        assert result.certifications_required == []

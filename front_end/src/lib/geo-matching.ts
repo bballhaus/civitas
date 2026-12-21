@@ -545,3 +545,18 @@ export function matchWorkAreas(
     detail: `${rfpLocation} is outside your listed work areas.`,
   };
 }
+
+/**
+ * Whether an RFP falls inside a "won't work outside these" limit. Nearby and
+ * same-county matches are fine for scoring but not here: a hard limit on
+ * Oakland must not let Fremont through. They only count when the vendor set a
+ * radius, or when the RFP names no city, so it could still be in theirs.
+ */
+export function isWithinHardWorkAreas(rfpLocation: string, hardAreas: GeoWorkArea[]): boolean {
+  const rfpHasCity = Boolean(resolveCaliforniaPlace(rfpLocation).city);
+  return hardAreas.some((area) => {
+    const geo = matchWorkAreas(rfpLocation, [area]);
+    if (!geo.matched) return false;
+    return geo.strength !== "nearby" || Boolean(area.radiusMiles) || !rfpHasCity;
+  });
+}

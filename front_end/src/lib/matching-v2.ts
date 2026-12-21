@@ -23,7 +23,7 @@
 //      claim that justifies the score (spec § 9.10).
 
 import type { FullProfile } from "@/db/queries/profile";
-import { matchWorkAreas } from "@/lib/geo-matching";
+import { isWithinHardWorkAreas, matchWorkAreas } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
 import {
   lookupNaicsSimilarity,
@@ -235,8 +235,7 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
   const hardAreas = profile.workAreas.filter((w) => w.isHard);
   if (hardAreas.length > 0 && rfp.location) {
-    const geo = matchWorkAreas(rfp.location, hardAreas);
-    if (!geo.matched) {
+    if (!isWithinHardWorkAreas(rfp.location, hardAreas)) {
       failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
     }
   }

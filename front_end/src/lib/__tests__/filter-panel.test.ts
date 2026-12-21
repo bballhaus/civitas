@@ -174,3 +174,11 @@ describe("matches FilterPanel logic", () => {
     assert.deepEqual(parsed.agencies, ["Dept,Div"]);
   });
 });
+
+describe("minimum score", () => {
+  it("tests the sub score when sorting by it", () => {
+    const row = { ...SAMPLE[0], score: 40, subScore: 80 };
+    assert.equal(applyFilters([row], { ...EMPTY, minScore: 70 }).length, 0);
+    assert.equal(applyFilters([row], { ...EMPTY, minScore: 70, sortBy: "subScore" }).length, 1);
+  });
+});
