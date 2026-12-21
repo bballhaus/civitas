@@ -10,6 +10,9 @@ const cases: [string, string[]][] = [
   ["C10", ["C-10"]],
   ["CSLB Class A General Contractor", ["A"]],
   ["Class B-2", ["B-2"]],
+  ["B-2 Residential Remodeling Contractor License", ["B-2"]],
+  ["A or C-12", ["A", "C-12"]],
+  ["A or B", ["A", "B"]],
   ["B - General Building Contractor", ["B"]],
   ["Class A or B license", ["A", "B"]],
   ["Class A or C-12", ["A", "C-12"]],
@@ -52,6 +55,10 @@ test("requiredLicenses reads licenses_required", () => {
 
 test("requiredLicenses keeps either/or requirements as one entry", () => {
   assert.deepEqual(requiredLicenses({ licenses_required: ["Class A or C-12"] }), ["A or C-12"]);
+});
+
+test("requiredLicenses keeps mandatory licenses apart from alternatives", () => {
+  assert.deepEqual(requiredLicenses({ licenses_required: ["(C-10 or C-20) and C-36"] }), ["C-10 or C-20", "C-36"]);
 });
 
 test("requiredLicenses falls back to certifications, but not for DIR", () => {
