@@ -87,7 +87,10 @@ export function heldCertifications(
   const held = new Set<string>();
   for (const c of profile.certifications) {
     held.add(c.canonicalId);
-    parseCertifications(c.displayName).forEach((id) => held.add(id));
+    // Typed-in entries have a slug of the full name as their id.
+    for (const name of [c.displayName, c.canonicalId]) {
+      parseCertifications(name.replace(/_/g, " ")).forEach((id) => held.add(id));
+    }
   }
   // Onboarding stores DIR public works registration as a license.
   if (profile.licenses.some((l) => l.licenseClass.toUpperCase() === "DIR")) held.add("dir");

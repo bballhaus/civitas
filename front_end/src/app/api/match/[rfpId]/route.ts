@@ -17,6 +17,7 @@ import { db } from "@/db/client";
 import { matchState, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { rawLicenseRequirements } from "@/lib/license-classes";
+import { matchResultKey } from "@/lib/match-learning-log";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
@@ -122,6 +123,7 @@ export async function GET(
         contactPhone: contact.phone ?? null,
       },
       score: m.score,
+      resultKey: matchResultKey(m),
       winProbability: m.winProbability,
       tier: m.tier,
       primeEligible: m.primeEligible,

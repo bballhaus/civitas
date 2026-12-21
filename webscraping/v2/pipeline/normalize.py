@@ -354,12 +354,13 @@ def normalize_event(
     # An official place of performance beats both, unless it only names the state.
     location = "California"
     work_location = raw.raw_metadata.get("work_location")
+    extracted_location = next(
+        (d for d in (extraction.location_details if extraction else []) if _names_a_place(d)), None
+    )
     if work_location and "," in work_location:
         location = work_location
-    elif extraction and (
-        place := next((d for d in extraction.location_details if _names_a_place(d)), None)
-    ):
-        location = place
+    elif extracted_location:
+        location = extracted_location
     else:
         location = extract_location(raw.title, raw.description, raw.issuing_agency)
 
@@ -437,6 +438,8 @@ def normalize_event(
         naics_codes=naics_codes,
         official_naics_codes=official_naics,
         official_set_asides=official_set_asides,
+        official_location=work_location,
+        extracted_location=extracted_location,
         capabilities=capabilities,
         certifications=extraction.certifications_required if extraction else [],
         licenses_required=extraction.licenses_required if extraction else [],

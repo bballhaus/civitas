@@ -26,6 +26,7 @@ import {
   setCachedProfile,
 } from "@/lib/api";
 import { trackEvent } from "@/lib/event-tracker";
+import { logDetailImpression, pendingImpressions } from "@/lib/impression-tracker";
 import type { CompanyProfile } from "@/lib/rfp-matching";
 
 // Save state is server-persisted via match_state. Toggling Save on this
@@ -94,6 +95,7 @@ interface DetailRfp {
 interface DetailResponse {
   rfp: DetailRfp;
   score: number;
+  resultKey: string;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
   primeEligible: boolean;
@@ -294,6 +296,18 @@ export default function RfpDetailPage() {
       cancelled = true;
     };
   }, [rfpId, router]);
+
+  // Learning log: each track shows its own score and breakdown, so viewing the
+  // other tab is a separate impression.
+  const loggedDetailRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!data) return;
+    const surface = tab === "sub" ? "detail_sub" : "detail";
+    const key = `${surface}:${data.rfp.id}:${data.resultKey}`;
+    if (loggedDetailRef.current.has(key)) return;
+    loggedDetailRef.current.add(key);
+    logDetailImpression(surface, data.rfp.id, data.resultKey);
+  }, [data, tab]);
 
   // Dwell time on the detail page. Fires on unmount with how long the user
   // spent here — useful for surface-level engagement signal alongside the
@@ -528,7 +542,8 @@ export default function RfpDetailPage() {
     });
     setSaveBusy(true);
     try {
-      await setRfpStatus(rfpId, wasSaved ? null : "saved");
+      await pendingImpressions();
+      await setRfpStatus(rfpId, wasSaved ? null : "saved", tab);
       // Server route emits rfp_saved / rfp_unsaved events; no client trackEvent.
     } catch (err) {
       setSavedIds((prev) => {
@@ -541,7 +556,7 @@ export default function RfpDetailPage() {
     } finally {
       setSaveBusy(false);
     }
-  }, [rfpId, savedIds, saveBusy]);
+  }, [rfpId, savedIds, saveBusy, tab]);
 
   const handleSubmitMatchFeedback = useCallback(
     async (rating: "good" | "bad") => {
@@ -556,7 +571,9 @@ export default function RfpDetailPage() {
       }
       setFeedbackSaving(true);
       try {
+        await pendingImpressions();
         await updateUserRfpStatus({
+          track: tab,
           submit_match_feedback: {
             rfp_id: rfpId,
             rating,
@@ -574,7 +591,7 @@ export default function RfpDetailPage() {
         setFeedbackSaving(false);
       }
     },
-    [rfpId, data, matchRating, savedMatchReason, matchReason],
+    [rfpId, data, matchRating, savedMatchReason, matchReason, tab],
   );
 
   const handleRemoveMatchFeedback = useCallback(async () => {
@@ -585,15 +602,19 @@ export default function RfpDetailPage() {
     setMatchReason("");
     setSavedMatchReason("");
     setFeedbackError(null);
+    setFeedbackSaving(true);
     try {
-      await updateUserRfpStatus({ remove_match_feedback: rfpId });
+      await pendingImpressions();
+      await updateUserRfpStatus({ remove_match_feedback: rfpId, track: tab });
     } catch (err) {
       setMatchRating(previousRating);
       setSavedMatchReason(previousReason);
       setMatchReason(previousReason);
       setFeedbackError(err instanceof Error ? err.message : "Failed to remove feedback");
+    } finally {
+      setFeedbackSaving(false);
     }
-  }, [rfpId, matchRating, savedMatchReason]);
+  }, [rfpId, matchRating, savedMatchReason, tab]);
 
   const handleSaveReason = useCallback(async () => {
     if (!rfpId || !data || matchRating !== "bad") return;
@@ -602,7 +623,9 @@ export default function RfpDetailPage() {
     setFeedbackSaving(true);
     setFeedbackError(null);
     try {
+      await pendingImpressions();
       await updateUserRfpStatus({
+        track: tab,
         submit_match_feedback: {
           rfp_id: rfpId,
           rating: "bad",
@@ -617,7 +640,7 @@ export default function RfpDetailPage() {
     } finally {
       setFeedbackSaving(false);
     }
-  }, [rfpId, data, matchRating, matchReason, savedMatchReason]);
+  }, [rfpId, data, matchRating, matchReason, savedMatchReason, tab]);
 
   if (loading) {
     return (

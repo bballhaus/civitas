@@ -253,6 +253,8 @@ class EnrichedEvent(BaseModel):
     # guesses can't replace it. set-asides: None = not stated, [] = unrestricted.
     official_naics_codes: list[str] = Field(default_factory=list)
     official_set_asides: Optional[list[str]] = None
+    official_location: Optional[str] = None
+    extracted_location: Optional[str] = None  # from the PDFs, even when unused
     capabilities: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(
         default_factory=list,

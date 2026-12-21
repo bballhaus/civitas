@@ -1,6 +1,8 @@
 # Matching Algorithm Fine-Tuning Plan
 
-Companion to [Architecture-v2.md](Architecture-v2.md) and [Matching-Values.md](Matching-Values.md). This is the working spec for replacing the hand-picked dimension weights in v2 with empirically learned ones, using a feedback loop driven by user application behavior and (secondarily) scraped bid history. Edit freely; nothing here is implemented yet.
+Companion to [Architecture-v2.md](Architecture-v2.md) and [Matching-Values.md](Matching-Values.md). This is the working spec for replacing the hand-picked dimension weights in v2 with empirically learned ones, using a feedback loop driven by user application behavior and (secondarily) scraped bid history. Edit freely.
+
+**Status (2026-12-21):** the logging in § 3.1 and § 3.2 is implemented (see § 3.0). Everything else, including training, evaluation, learned weights and the exploration slot, is not.
 
 ---
 
@@ -37,6 +39,20 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 ---
 
 ## 3. Data model
+
+### 3.0 What is implemented
+
+`match_impressions` and `match_outcomes` exist ([schema.ts](../front_end/src/db/schema.ts)), written by [match-learning-log.ts](../front_end/src/lib/match-learning-log.ts). [impression-tracker.ts](../front_end/src/lib/impression-tracker.ts) decides on the client what counts as shown. Where this differs from the original SQL below, the code wins:
+
+- **"Shown" means seen.** A card is logged once it has been at least half on screen for one second, not when the list is fetched. Once per RFP per page visit, unless a rescore changes its result.
+- **Surfaces are `matches`, `matches_sub`, `detail` and `detail_sub`.** On the `_sub` surfaces (list in subcontractor mode, Sub tab) the user saw `sub_score`, not `score_total`; keep them out of prime weight training. Opening the other tab logs another impression. Detail-page views have no position. They cover users arriving from the roundup email. The email itself isn't logged.
+- **Category scores are nullable.** null means the matcher treated the category as unknown and left it out of the average. Training must handle this explicitly, not as 0. `score_description` is gone because the matcher no longer has that category.
+- **Extra columns:** `soft_bonus` (added after the weighted average), `tier`, `sub_score` and `rfp_deadline`. When `gates_passed` is false, `score_total` is 0 and says nothing about the weights.
+- **Stale rows are skipped.** The page sends back a key identifying the exact result it displayed. If a rescore changed any logged feature before the write, the row is dropped.
+- **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
+- **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Reason edits and undos keep the link of the action they revise, even if the user has switched tracks. Null if there is no impression.
+- **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
+- **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
 
 ### 3.1 Match impression log
 
@@ -358,9 +374,9 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 
 ### Phase 1 (MVP, ~2 weeks)
 
-- `match_impressions` + `match_outcomes` tables.
-- Logging: write impression rows from the dashboard match-list endpoint; write outcome rows from existing `applied` / `in_progress` / `MatchFeedback` flows.
-- `expired` daily sweep job.
+- ~~`match_impressions` + `match_outcomes` tables.~~ Done.
+- ~~Logging of impressions and outcomes.~~ Done (§ 3.0).
+- ~~`expired` daily sweep job.~~ Not needed; derived from `rfp_deadline` (§ 3.0).
 - Logistic regression training script; manual run, manual deploy.
 - Offline eval set + the four promotion-gate metrics (§ 8.2).
 - No exploration slot yet, no canary — we're collecting clean data first.
