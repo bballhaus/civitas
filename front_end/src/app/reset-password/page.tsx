@@ -9,7 +9,6 @@ import { Suspense } from "react";
 function ResetPasswordForm() {
   const searchParams = useSearchParams();
   const token = searchParams.get("token") || "";
-  const username = searchParams.get("username") || "";
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -32,7 +31,7 @@ function ResetPasswordForm() {
       const res = await fetch("/api/auth/reset-password/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, username, new_password: password }),
+        body: JSON.stringify({ token, new_password: password }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -50,7 +49,7 @@ function ResetPasswordForm() {
     }
   };
 
-  if (!token || !username) {
+  if (!token) {
     return (
       <div className="text-center">
         <div className="p-4 rounded-lg bg-red-50 text-red-700 mb-4">

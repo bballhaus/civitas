@@ -168,7 +168,17 @@ export default async function LandingPage() {
       </main>
 
       <footer className="relative max-w-6xl mx-auto px-6 py-8 text-sm text-slate-500 border-t border-slate-200/80">
-        Civitas, built for small and medium California contractors.
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>Civitas, built for small and medium California contractors.</span>
+          <span className="flex gap-4">
+            <Link href="/privacy" className="hover:underline">
+              Privacy
+            </Link>
+            <Link href="/terms" className="hover:underline">
+              Terms
+            </Link>
+          </span>
+        </div>
       </footer>
     </div>
   );

@@ -594,19 +594,6 @@ export async function deleteContractDocument(contractId: string): Promise<void> 
   }
 }
 
-export async function updateUser(data: { email?: string }): Promise<CurrentUser> {
-  const res = await fetch("/api/auth/me/", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || "Update failed");
-  }
-  return res.json();
-}
-
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
   const res = await fetch("/api/auth/change-password/", {
     method: "POST",
@@ -620,6 +607,51 @@ export async function changePassword(currentPassword: string, newPassword: strin
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || "Password change failed");
   }
+}
+
+async function postAccountAction(
+  path: string,
+  body: Record<string, string>,
+  fallbackError: string,
+): Promise<{ message?: string }> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || fallbackError);
+  return data;
+}
+
+/** Emails a confirmation link to the new address; returns the message to show. */
+export async function requestEmailChange(
+  newEmail: string,
+  currentPassword: string,
+): Promise<string> {
+  const data = await postAccountAction(
+    "/api/auth/change-email",
+    { new_email: newEmail, current_password: currentPassword },
+    "Email change failed",
+  );
+  return data.message ?? "Check your new email for a confirmation link.";
+}
+
+/** Ends every session for the account, including this one. */
+export async function logoutEverywhere(): Promise<void> {
+  const res = await fetch("/api/auth/logout-all", { method: "POST" });
+  if (!res.ok) throw new Error("Couldn't sign out of all devices");
+  clearCachedUser();
+}
+
+/** Permanently deletes the account and its data. */
+export async function deleteAccount(currentPassword: string): Promise<void> {
+  await postAccountAction(
+    "/api/auth/delete-account",
+    { current_password: currentPassword },
+    "Account deletion failed",
+  );
+  clearCachedUser();
 }
 
 export async function logout(router: { push: (path: string) => void }) {

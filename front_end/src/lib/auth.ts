@@ -8,6 +8,7 @@ import bcrypt from "bcryptjs";
 import { createHash, pbkdf2 as pbkdf2Callback } from "crypto";
 import { promisify } from "util";
 import { config } from "./config";
+import { getSessionVersion } from "@/db/queries/users";
 
 const pbkdf2Async = promisify(pbkdf2Callback);
 
@@ -30,10 +31,18 @@ export const AUTH_COOKIE_NAME = "civitas_session";
 export interface AuthPayload extends JWTPayload {
   sub: string; // user_id (UUID); standard JWT subject claim
   username: string;
+  /** users.session_version at issue time. Absent on older tokens (= 0). */
+  sv?: number;
+  /** Set only on non-session tokens (unsubscribe links). Never a session. */
+  purpose?: string;
 }
 
-export async function signJwt(userId: string, username: string): Promise<string> {
-  return new SignJWT({ username } as AuthPayload)
+export async function signJwt(
+  userId: string,
+  username: string,
+  sessionVersion = 0,
+): Promise<string> {
+  return new SignJWT({ username, sv: sessionVersion } as AuthPayload)
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
     .setIssuedAt()
@@ -74,6 +83,42 @@ export async function verifyJwt(token: string): Promise<AuthPayload | null> {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ── Unsubscribe tokens ──
+//
+// Signed links in the daily roundup email. They carry a `purpose` claim and
+// no username, so getAuthenticatedUser never accepts one as a session. They
+// do not expire: an unsubscribe link in an old email should still work.
+
+const UNSUBSCRIBE_PURPOSE = "roundup_unsubscribe";
+
+export async function signUnsubscribeToken(userId: string): Promise<string> {
+  return new SignJWT({ purpose: UNSUBSCRIBE_PURPOSE })
+    .setProtectedHeader({ alg: "HS256" })
+    .setSubject(userId)
+    .setIssuedAt()
+    .sign(getJwtSecret());
+}
+
+/** Returns the user id the token unsubscribes, or null if it is not valid. */
+export async function verifyUnsubscribeToken(token: string): Promise<string | null> {
+  const payload = await verifyJwt(token);
+  if (!payload?.sub || payload.purpose !== UNSUBSCRIBE_PURPOSE) return null;
+  return UUID_RE.test(payload.sub) ? payload.sub : null;
+}
+
+/**
+ * Origin to put in emailed links. Prefers CIVITAS_APP_ORIGIN so a forged
+ * Host header cannot point a reset or confirmation link at another site;
+ * falls back to the request's own origin for local development.
+ */
+export function appOrigin(request: Request): string {
+  const configured = process.env.CIVITAS_APP_ORIGIN?.replace(/\/+$/, "");
+  if (configured) return configured;
+  return new URL(request.url).origin;
+}
+
 export interface AuthenticatedUser {
   userId: string;
   username: string;
@@ -90,8 +135,14 @@ export interface AuthenticatedUser {
 export async function getAuthenticatedUser(
   request: Request,
 ): Promise<AuthenticatedUser | null> {
-  const extract = (payload: AuthPayload | null): AuthenticatedUser | null => {
-    if (!payload?.sub || !payload.username) return null;
+  const extract = async (payload: AuthPayload | null): Promise<AuthenticatedUser | null> => {
+    if (!payload?.sub || !payload.username || payload.purpose) return null;
+    if (!UUID_RE.test(payload.sub)) return null;
+    // One primary-key lookup per request. It is what lets a password change,
+    // "sign out of all devices" or account deletion end sessions that are
+    // otherwise valid until the JWT expires.
+    const current = await getSessionVersion(payload.sub);
+    if (current === null || (payload.sv ?? 0) !== current) return null;
     return { userId: payload.sub, username: payload.username };
   };
 
@@ -101,7 +152,7 @@ export async function getAuthenticatedUser(
     new RegExp(`(?:^|;\\s*)${AUTH_COOKIE_NAME}=([^;]+)`),
   );
   if (cookieMatch) {
-    const user = extract(await verifyJwt(cookieMatch[1]));
+    const user = await extract(await verifyJwt(cookieMatch[1]));
     if (user) return user;
   }
 
@@ -110,7 +161,7 @@ export async function getAuthenticatedUser(
   if (authHeader?.startsWith("Bearer ")) {
     const token = authHeader.slice(7).trim();
     if (token) {
-      const user = extract(await verifyJwt(token));
+      const user = await extract(await verifyJwt(token));
       if (user) return user;
     }
   }

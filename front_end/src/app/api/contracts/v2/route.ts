@@ -17,7 +17,7 @@ import { eq } from "drizzle-orm";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/db/client";
 import { contracts } from "@/db/schema";
-import { putObject } from "@/lib/s3";
+import { putObject, purgeObjectVersions } from "@/lib/s3";
 import { runContractPipeline } from "@/lib/contract-pipeline-v2";
 import { recordEvent } from "@/lib/event-log";
 import { config } from "@/lib/config";
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
     const result = await runContractPipeline(contract, buf);
 
     // Persist classifier + extraction metadata on the contract row.
-    await db
+    const saved = await db
       .update(contracts)
       .set({
         documentType: result.documentType,
@@ -111,7 +111,9 @@ export async function POST(request: Request) {
         textTruncated: !!result.extractedText && result.extractedText.length >= 50_000,
         piiRedactedCount: result.piiRedactedCount,
       })
-      .where(eq(contracts.id, contract.id));
+      .where(eq(contracts.id, contract.id))
+      .returning({ id: contracts.id });
+    if (saved.length === 0) return await accountGone(s3Key);
 
     void recordEvent(user.username, "contract_uploaded", {
       contractId: contract.id,
@@ -149,10 +151,12 @@ export async function POST(request: Request) {
     console.error("[contracts/v2] pipeline error:", err);
     // Keep the contract row so the file isn't orphaned, but mark it 'other'
     // and let the user re-run or delete.
-    await db
+    const saved = await db
       .update(contracts)
       .set({ s3Key, extractedByModel: "failed" })
-      .where(eq(contracts.id, contract.id));
+      .where(eq(contracts.id, contract.id))
+      .returning({ id: contracts.id });
+    if (saved.length === 0) return await accountGone(s3Key);
     return NextResponse.json(
       {
         error: err instanceof Error ? err.message : "Pipeline failed",
@@ -161,4 +165,16 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
+}
+
+// The contract row vanished while the pipeline ran, which means the account
+// was deleted mid-upload (contracts cascade from users). Remove the file we
+// just wrote so it does not outlive the account.
+async function accountGone(s3Key: string): Promise<NextResponse> {
+  try {
+    await purgeObjectVersions({ key: s3Key });
+  } catch (err) {
+    console.error(`[contracts/v2] could not remove orphaned upload ${s3Key}:`, err);
+  }
+  return NextResponse.json({ error: "This account no longer exists." }, { status: 410 });
 }

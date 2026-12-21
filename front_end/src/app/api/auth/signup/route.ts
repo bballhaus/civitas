@@ -103,7 +103,7 @@ export async function POST(request: Request) {
     if (emailVerificationBypassed()) {
       const user = await createUser({ username, email, passwordHash });
       await setEmailVerified(user.id);
-      const token = await signJwt(user.id, user.username);
+      const token = await signJwt(user.id, user.username, user.sessionVersion);
 
       logSecurityEvent({
         type: "signup",

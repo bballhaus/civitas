@@ -61,7 +61,7 @@ export async function GET(request: Request) {
 
   const user = await promotePendingUser(pending);
 
-  const jwt = await signJwt(user.id, user.username);
+  const jwt = await signJwt(user.id, user.username, user.sessionVersion);
 
   logSecurityEvent({ type: "signup", username: user.username });
   logSecurityEvent({ type: "email_verified", username: user.username });
