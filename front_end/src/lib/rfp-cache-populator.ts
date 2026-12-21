@@ -19,6 +19,7 @@ import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { db } from "@/db/client";
 import { rfpCache, rfpBidders } from "@/db/schema";
 import { getS3Client, getBucket, getObjectJSON } from "@/lib/s3";
+import { withOfficialNaics } from "@/lib/official-naics";
 import { pacificDateString, parseDeadline } from "@/lib/parse-deadline";
 import { requiredLicenses } from "@/lib/license-classes";
 import { sql } from "drizzle-orm";
@@ -40,6 +41,8 @@ export interface V2EnrichedEvent {
   industry: string;
   procurement_type: string;
   naics_codes: string[];
+  /** Codes the agency itself published (SAM.gov). */
+  official_naics_codes?: string[];
   capabilities: string[];
   certifications: string[];
   licenses_required?: string[]; // absent on older manifests
@@ -194,7 +197,7 @@ export function eventToCacheRow(eRaw: V2EnrichedEvent) {
     deadline: parseDeadline(e.deadline),
     estimatedValueUsd: parseEstimatedUsd(e.estimated_value),
     capabilities: e.capabilities ?? null,
-    naicsCodes: e.naics_codes ?? null,
+    naicsCodes: e.naics_codes ? withOfficialNaics(e, e.naics_codes.filter((c) => !e.official_naics_codes?.includes(c))) : null,
     certificationsRequired: e.certifications ?? null,
     licensesRequired: requiredLicenses(e),
     setAsideLockout: e.set_aside_types ?? null,
@@ -289,6 +292,8 @@ export async function loadAndMirrorOneSource(
 // One manifest worth of upserts. Extracted so both the CLI populator and
 // the live `/api/events/` write-through can share the same SQL — and so
 // the per-manifest loop above stays readable.
+const officialNaicsChanged = sql`coalesce(excluded.raw->'official_naics_codes', '[]'::jsonb) <> coalesce(${rfpCache.raw}->'official_naics_codes', '[]'::jsonb)`;
+
 export async function mirrorOneManifest(
   manifest: V2Manifest,
 ): Promise<{ rowsUpserted: number; biddersInserted: number }> {
@@ -314,7 +319,11 @@ export async function mirrorOneManifest(
           deadline: sql`excluded.deadline`,
           estimatedValueUsd: sql`excluded.estimated_value_usd`,
           capabilities: sql`excluded.capabilities`,
-          naicsCodes: sql`excluded.naics_codes`,
+          // Tagging adds codes to the ones an agency published. Keep them while
+          // the published codes stay the same; when those change, clear the
+          // summary so the row gets tagged again.
+          naicsCodes: sql`case when ${officialNaicsChanged} or excluded.raw->'official_naics_codes' is null or excluded.raw->'official_naics_codes' = '[]'::jsonb or ${rfpCache.scopeSummary} is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`,
+          scopeSummary: sql`case when ${officialNaicsChanged} then null else ${rfpCache.scopeSummary} end`,
           certificationsRequired: sql`excluded.certifications_required`,
           licensesRequired: sql`excluded.licenses_required`,
           setAsideLockout: sql`excluded.set_aside_lockout`,

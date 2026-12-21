@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import AsyncIterator
+from urllib.parse import parse_qs, quote, urlparse
 
 from playwright.async_api import async_playwright, Page, BrowserContext
 
@@ -32,6 +33,27 @@ EVENT_URL_TEMPLATE = "https://caleprocure.ca.gov/event/{bus_unit}/{auc_id}"
 MAX_EVENTS = 1000
 # How many event pages to scrape concurrently within a batch
 CONCURRENCY = 5
+
+
+def canonical_event_id(url: str) -> str:
+    """'{BUSINESS_UNIT}/{AUC_ID}' from either form of an event URL.
+
+    CalEP sometimes redirects /event/{unit}/{id} to a PeopleSoft
+    event-details.aspx?...&AUC_ID=...&BUSINESS_UNIT=... page mid-load. Both must
+    give the same ID, or one RFP is stored twice.
+    """
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    if query.get("BUSINESS_UNIT") and query.get("AUC_ID"):
+        # parse_qs decodes; the friendly URL keeps spaces as %20.
+        return f"{quote(query['BUSINESS_UNIT'][0])}/{quote(query['AUC_ID'][0], safe='()')}"
+    parts = [p for p in parsed.path.split("/") if p]
+    return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else "unknown"
+
+
+def dedupe_rows(rows: list[dict]) -> list[dict]:
+    """Drop repeats: the search page can render its whole list twice."""
+    return list({(r["agency"], r["aucId"]): r for r in rows}.values())
 
 
 class CalEprocureScraper(BaseScraper):
@@ -175,6 +197,7 @@ class CalEprocureScraper(BaseScraper):
                 return out;
             }""")
 
+            rows_data = dedupe_rows(rows_data)
             self.total_available = len(rows_data)
             logger.info(
                 f"Discovered {len(rows_data)} events on search page; "
@@ -409,8 +432,10 @@ class CalEprocureScraper(BaseScraper):
     async def _extract_event_data(self, page: Page) -> RawScrapedEvent:
         """Extract event metadata from an event detail page."""
         url = page.url
-        parts = url.split("/")
-        event_id = f"{parts[-2]}/{parts[-1]}" if len(parts) >= 4 else "unknown"
+        event_id = canonical_event_id(url)
+        if event_id != "unknown":
+            bus_unit, auc_id = event_id.split("/", 1)
+            url = EVENT_URL_TEMPLATE.format(bus_unit=bus_unit, auc_id=auc_id)
 
         async def get_text(selector: str, placeholder: str = "") -> str:
             try:

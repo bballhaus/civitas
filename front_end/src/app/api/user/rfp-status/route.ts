@@ -20,6 +20,7 @@ import {
 import { seedDefaultTasks } from "@/db/queries/rfp-tasks";
 import { saveGeneratedPoe, saveGeneratedProposal } from "@/lib/rfp-status";
 import { recordEvent } from "@/lib/event-log";
+import { logMatchOutcome, outcomeForStatus, parseTrack } from "@/lib/match-learning-log";
 import type { ServerEventType } from "@/lib/events";
 
 const RFP_ID_PATTERN = /^[\w\-.:]{1,200}$/;
@@ -62,6 +63,8 @@ export async function PATCH(request: Request) {
       save_generated_poe,
       save_generated_proposal,
     } = data;
+    // Optional: the match track ("prime" | "sub") on screen during the action.
+    const track = parseTrack(data.track);
 
     if (
       !set_status &&
@@ -103,6 +106,15 @@ export async function PATCH(request: Request) {
         }
       }
       void recordEvent(user.username, statusEventType(status as PipelineStatus | null, null), { rfpId: id });
+      // Awaited, not deferred with after(): each outcome may refer to the one
+      // before it, so it must be stored before the client can send another.
+      await logMatchOutcome({
+        userId: user.userId,
+        rfpId: id,
+        outcome: outcomeForStatus(status as PipelineStatus | null),
+        outcomeAt: new Date(),
+        track,
+      });
     }
 
     if (submit_match_feedback && typeof submit_match_feedback === "object") {
@@ -130,6 +142,14 @@ export async function PATCH(request: Request) {
           matchScore: match_score,
           matchTier: match_tier,
         });
+        await logMatchOutcome({
+          userId: user.userId,
+          rfpId: id,
+          outcome: rating === "good" ? "thumbs_up" : "thumbs_down",
+          outcomeAt: new Date(),
+          reason: typeof reason === "string" ? reason : undefined,
+          track,
+        });
       }
     }
 
@@ -138,6 +158,7 @@ export async function PATCH(request: Request) {
       if (id && isValidRfpId(id)) {
         await removeMatchFeedback(user.userId, id);
         void recordEvent(user.username, "match_feedback_removed", { rfpId: id });
+        await logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt: new Date(), track });
       }
     }
 

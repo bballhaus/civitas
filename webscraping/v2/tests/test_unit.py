@@ -2856,3 +2856,42 @@ class TestSAMGovOfficialFacts:
         assert calls == []
         runner._enrich_or_carry_forward([self._raw()], "sam_gov_ca", None)
         assert len(calls) == 1
+
+    def test_withdrawn_work_city_is_not_carried_forward(self):
+        from webscraping.v2.orchestrator.runner import _extraction_from_prior
+        sacramento = self._extraction(location_details=["Sacramento, CA"])
+        prior = normalize_event(self._raw(), sacramento)
+        assert prior.location == "Fresno, CA"
+        now = self._raw(placeOfPerformance=None)
+        assert normalize_event(now, _extraction_from_prior(prior)).location == "Sacramento, CA"
+
+        # With no city in the PDFs either, Fresno still mustn't come back.
+        prior = normalize_event(self._raw(), self._extraction(location_details=[]))
+        assert "Fresno" not in normalize_event(now, _extraction_from_prior(prior)).location
+
+
+class TestCalEprocureEventIds:
+    def test_redirected_url_gives_the_same_id(self):
+        from webscraping.v2.scrapers.caleprocure import canonical_event_id
+        friendly = "https://caleprocure.ca.gov/event/5225/10846575-3"
+        redirected = (
+            "https://caleprocure.ca.gov/PSRelay/Events-BS3/event-details.aspx"
+            "?Page=AUC_RESP_INQ_DTL&Action=U&AUC_ID=10846575-3&AUC_ROUND=1"
+            "&BIDDER_ID=BID0000001&BUSINESS_UNIT=5225"
+        )
+        assert canonical_event_id(friendly) == "5225/10846575-3"
+        assert canonical_event_id(redirected) == "5225/10846575-3"
+
+    def test_spaces_in_the_number_give_the_same_id(self):
+        from webscraping.v2.scrapers.caleprocure import canonical_event_id
+        base = "https://caleprocure.ca.gov"
+        friendly = canonical_event_id(f"{base}/event/2740/26-182%20SB")
+        for space in ("%20", "+"):
+            redirected = f"{base}/x/event-details.aspx?AUC_ID=26-182{space}SB&BUSINESS_UNIT=2740"
+            assert canonical_event_id(redirected) == friendly == "2740/26-182%20SB"
+
+    def test_repeated_listing_rows_are_dropped_in_order(self):
+        from webscraping.v2.scrapers.caleprocure import dedupe_rows
+        a = {"aucId": "1", "agency": "Caltrans"}
+        b = {"aucId": "1", "agency": "CDCR"}  # same number, different agency
+        assert dedupe_rows([a, b, dict(a), dict(b)]) == [a, b]

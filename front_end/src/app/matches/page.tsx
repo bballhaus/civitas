@@ -24,6 +24,7 @@ import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/AppHeader";
 import { MeshBackground } from "@/components/MeshBackground";
 import { trackEvent } from "@/lib/event-tracker";
+import { confirmImpression, endImpressionSession, observeImpression } from "@/lib/impression-tracker";
 import {
   FilterPanel,
   applyFilters,
@@ -42,6 +43,7 @@ interface MatchListItem {
   capabilities: string[];
   naicsCodes: string[];
   score: number;
+  resultKey: string; // identifies the exact result shown; see matchResultKey()
   subScore?: number;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
@@ -294,6 +296,10 @@ function MatchesPageInner() {
     return () => clearTimeout(handle);
   }, [filtered]);
 
+  // Learning-log impressions are observed per card (see MatchCard). Ending the
+  // session on unmount flushes the queue and lets a revisit log again.
+  useEffect(() => endImpressionSession, []);
+
   if (loading) {
     return <MatchesLoading />;
   }
@@ -441,6 +447,7 @@ function MatchCard({
 }) {
   const tier = TIER_STYLES[m.tier];
   const coverage = COVERAGE_LABEL[m.dataQuality.coverage];
+  const cardRef = useRef<HTMLDivElement>(null);
   const [busySave, setBusySave] = useState(false);
   const [busyFb, setBusyFb] = useState(false);
   const [showRejectPicker, setShowRejectPicker] = useState(false);
@@ -449,6 +456,8 @@ function MatchCard({
     Boolean(m.pipelineStatus) &&
     m.pipelineStatus !== "saved" &&
     m.pipelineStatus !== "none";
+
+  const track = subMode ? "sub" : "prime";
 
   const toggleSave = async () => {
     if (hasActivePipelineStage) return;
@@ -459,11 +468,13 @@ function MatchCard({
       pipelineStatus: nextSaved ? "saved" : null,
     });
     try {
+      await confirmImpression(cardRef.current);
       const res = await fetch("/api/user/rfp-status/", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           set_status: { rfp_id: m.rfpId, status: nextSaved ? "saved" : null },
+          track,
         }),
       });
       if (!res.ok) throw new Error("Failed to update status");
@@ -486,12 +497,13 @@ function MatchCard({
     const nextFb = removing ? null : value;
     onUpdateItem(m.rfpId, { feedback: nextFb });
     try {
+      await confirmImpression(cardRef.current);
       const res = await fetch("/api/user/rfp-status/", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
           removing
-            ? { remove_match_feedback: m.rfpId }
+            ? { remove_match_feedback: m.rfpId, track }
             : {
                 submit_match_feedback: {
                   rfp_id: m.rfpId,
@@ -500,6 +512,7 @@ function MatchCard({
                   match_score: displayScore,
                   match_tier: m.tier,
                 },
+                track,
               },
         ),
       });
@@ -511,8 +524,20 @@ function MatchCard({
     }
   };
 
+  // Learning log: report the card once it has actually been seen. Sub mode
+  // ranks and displays a different score, so it is a separate surface.
+  const { rfpId, resultKey } = m;
+  const surface = subMode ? "matches_sub" : "matches";
+  useEffect(() => {
+    if (!cardRef.current) return;
+    return observeImpression(cardRef.current, { surface, rfpId, resultKey, position: position + 1 });
+  }, [surface, rfpId, resultKey, position]);
+
   return (
-    <div className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 ease-out overflow-hidden group flex flex-col">
+    <div
+      ref={cardRef}
+      className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 ease-out overflow-hidden group flex flex-col"
+    >
       <div className="p-5 border-l-4 flex-1 flex flex-col" style={{ borderLeftColor: tierAccent(m.tier) }}>
         {/* Top row: clickable title + score */}
         <div className="flex items-start justify-between gap-3 mb-3">
