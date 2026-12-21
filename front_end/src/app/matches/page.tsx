@@ -24,6 +24,7 @@ import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/AppHeader";
 import { MeshBackground } from "@/components/MeshBackground";
 import { trackEvent } from "@/lib/event-tracker";
+import { placeExploration } from "@/lib/match-exploration";
 import { confirmImpression, endImpressionSession, observeImpression } from "@/lib/impression-tracker";
 import {
   FilterPanel,
@@ -44,6 +45,7 @@ interface MatchListItem {
   naicsCodes: string[];
   score: number;
   resultKey: string; // identifies the exact result shown; see matchResultKey()
+  exploreScore?: number | null; // see lib/match-exploration.ts
   subScore?: number;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
@@ -91,6 +93,8 @@ interface MatchResponse {
   // cleared (null) when the rescore lands. Drives the "Updating your matches…"
   // banner and the poll loop in MatchesPageInner.
   matchScoresPendingSince: string | null;
+  /** One in this many slots is exploratory; 0 = none. */
+  exploreEvery?: number;
   matches: MatchListItem[];
 }
 
@@ -195,10 +199,14 @@ function MatchesPageInner() {
   }, [router]);
 
   const facets = useMemo(() => computeFacets(data?.matches ?? []), [data]);
-  const filtered = useMemo(
-    () => (data ? applyFilters(data.matches, filters) : []),
-    [data, filters],
-  );
+  // Explore only in the default ranking; any other sort is the user's own ask.
+  const { rows: filtered, explored } = useMemo(() => {
+    const byPrimeScore = filters.sortBy === "score" && filters.eligibility !== "sub";
+    return placeExploration(
+      data ? applyFilters(data.matches, filters) : [],
+      byPrimeScore ? (data?.exploreEvery ?? 0) : 0,
+    );
+  }, [data, filters]);
 
   // Render in pages; a full catalog is several hundred cards. The count resets
   // whenever the filters change.
@@ -398,6 +406,7 @@ function MatchesPageInner() {
                 key={m.rfpId}
                 m={m}
                 position={idx}
+                exploration={explored.has(m.rfpId)}
                 subMode={filters.eligibility === "sub" || filters.sortBy === "subScore"}
                 onUpdateItem={(rfpId, patch) =>
                   setData((prev) =>
@@ -437,11 +446,13 @@ function MatchesPageInner() {
 function MatchCard({
   m,
   position,
+  exploration,
   subMode,
   onUpdateItem,
 }: {
   m: MatchListItem;
   position: number;
+  exploration: boolean;
   subMode: boolean;
   onUpdateItem: (rfpId: string, patch: Partial<MatchListItem>) => void;
 }) {
@@ -530,8 +541,8 @@ function MatchCard({
   const surface = subMode ? "matches_sub" : "matches";
   useEffect(() => {
     if (!cardRef.current) return;
-    return observeImpression(cardRef.current, { surface, rfpId, resultKey, position: position + 1 });
-  }, [surface, rfpId, resultKey, position]);
+    return observeImpression(cardRef.current, { surface, rfpId, resultKey, position: position + 1, exploration });
+  }, [surface, rfpId, resultKey, position, exploration]);
 
   return (
     <div

@@ -1,6 +1,6 @@
 // POST /api/match/impressions — record which matches the user was shown.
 //
-// Body: { surface: ImpressionSurface, items: [{ rfpId, resultKey, position? }] }
+// Body: { surface: ImpressionSurface, visitId?, items: [{ rfpId, resultKey, position?, exploration? }] }
 // Sent by lib/impression-tracker.ts; feeds match_impressions (training data
 // for learned weights, see docs/Matching-Finetuning.md § 3.1).
 
@@ -32,6 +32,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid impression payload" }, { status: 400 });
   }
 
-  const logged = await logMatchImpressions(auth.userId, parsed.surface, parsed.items);
+  const logged = await logMatchImpressions(auth.userId, parsed.surface, parsed.items, parsed.visitId);
   return NextResponse.json({ logged });
 }

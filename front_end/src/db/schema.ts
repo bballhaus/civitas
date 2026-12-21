@@ -428,9 +428,12 @@ export const matchImpressions = pgTable(
     subScore: real("sub_score").notNull(),
     weightsVersion: text("weights_version").notNull(),
     modelVersion: text("model_version").notNull(),
-    // Reserved for the randomized exploration slot (§ 5.3); always false today.
+    // Placed by lib/match-exploration.ts, not by score_total (§ 5.3).
     isExploration: boolean("is_exploration").notNull().default(false),
     dataQuality: text("data_quality").notNull(),
+    // One visit to the list page. Cards sharing it were on offer together, which
+    // is what the choice model compares. null on 'detail' and on older rows.
+    visitId: uuid("visit_id"),
   },
   (t) => [
     index("idx_match_impressions_user_rfp").on(t.userId, t.rfpId, t.shownAt),
@@ -459,6 +462,20 @@ export const matchOutcomes = pgTable(
     index("idx_match_outcomes_user_rfp").on(t.userId, t.rfpId),
   ],
 );
+
+// Snapshots of what the choice model has learned about the matcher weights
+// (lib/match-weight-model.ts). Insert-only; the newest row drives exploration.
+// Displayed scores still use WEIGHTS in lib/matching-v2.ts.
+export const matchWeightPosteriors = pgTable("match_weight_posteriors", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  trainedAt: timestamp("trained_at", { withTimezone: true }).notNull().defaultNow(),
+  modelVersion: text("model_version").notNull(),
+  mean: jsonb("mean").$type<number[]>().notNull(),
+  covariance: jsonb("covariance").$type<number[][]>().notNull(),
+  weights: jsonb("weights").$type<Record<string, number>>().notNull(),
+  choiceCount: integer("choice_count").notNull(),
+  userCount: integer("user_count").notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // RFP tasks — per (user, RFP) checklist for the bidding tracker.

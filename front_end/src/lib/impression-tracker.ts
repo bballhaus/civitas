@@ -25,11 +25,15 @@ interface ShownCard {
   resultKey: string;
   /** 1 = top of the list. */
   position: number;
+  /** Placed by the exploration policy rather than by its score. */
+  exploration: boolean;
 }
 
 let observer: IntersectionObserver | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let queue: ShownCard[] = [];
+// Groups the cards seen in one visit to the list page.
+let visitId: string | null = null;
 const seen = new Set<string>();
 const cards = new Map<Element, ShownCard>();
 const pendingSends = new Set<Promise<void>>();
@@ -94,11 +98,13 @@ function flush(): void {
   if (queue.length === 0) return;
   const items = queue;
   queue = [];
+  // randomUUID is missing on plain-http origins other than localhost.
+  visitId ??= crypto.randomUUID?.() ?? null;
   for (const surface of ["matches", "matches_sub"] as const) {
     const batch = items
       .filter((i) => i.surface === surface)
-      .map(({ rfpId, resultKey, position }) => ({ rfpId, resultKey, position }));
-    if (batch.length > 0) void send({ surface, items: batch });
+      .map(({ rfpId, resultKey, position, exploration }) => ({ rfpId, resultKey, position, exploration }));
+    if (batch.length > 0) void send({ surface, visitId, items: batch });
   }
 }
 
@@ -157,6 +163,7 @@ export async function confirmImpression(el: Element | null): Promise<void> {
 export function endImpressionSession(): void {
   flush();
   seen.clear();
+  visitId = null;
 }
 
 /** The user opened an RFP's detail page, possibly from an email link. */

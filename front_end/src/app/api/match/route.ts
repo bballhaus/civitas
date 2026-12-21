@@ -18,7 +18,9 @@ import { db } from "@/db/client";
 import { matchState, profiles, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
+import { config } from "@/lib/config";
 import { matchResultKey } from "@/lib/match-learning-log";
+import { explorationScorer } from "@/lib/match-weight-posterior";
 import { rescoreUserMatches } from "@/lib/match-rescore";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
@@ -50,6 +52,8 @@ export async function GET(request: Request) {
   }
 
   const now = new Date();
+  const { exploreEvery } = config.matching;
+  const explore = exploreEvery > 0 ? await explorationScorer(auth.userId, now) : null;
 
   // Cached read path: join match_state to rfp_cache, only rows that have
   // been scored (matchData NOT NULL), and whose deadline is still future.
@@ -83,7 +87,7 @@ export async function GET(request: Request) {
     .limit(limit);
 
   let matches: ReturnType<typeof shapeRow>[] = cachedRows.map((r) =>
-    shapeRow(r, r.matchData as MatchResult),
+    shapeRow(r, r.matchData as MatchResult, explore),
   );
 
   // Fallback for first-time users: nothing cached yet. Score this request
@@ -118,6 +122,7 @@ export async function GET(request: Request) {
           feedback: null,
         },
         m,
+        explore,
       );
     });
     matches.sort(byScoreThenDeadline);
@@ -141,6 +146,7 @@ export async function GET(request: Request) {
       // polls /api/match until this becomes null (rescore complete).
       matchScoresPendingSince:
         profileRow.matchScoresPendingSince?.toISOString() ?? null,
+      exploreEvery: explore ? exploreEvery : 0,
       matches,
     },
     { headers: { "Cache-Control": "private, max-age=30" } },
@@ -166,7 +172,7 @@ interface CachedShapeInput {
   feedback: string | null;
 }
 
-function shapeRow(r: CachedShapeInput, m: MatchResult) {
+function shapeRow(r: CachedShapeInput, m: MatchResult, explore: ((m: MatchResult) => number) | null) {
   const citationRow = m.breakdown.find(
     (b) =>
       (b.status === "strong" || b.status === "partial") &&
@@ -189,6 +195,10 @@ function shapeRow(r: CachedShapeInput, m: MatchResult) {
     naicsCodes: r.naicsCodes ?? [],
     score: m.score,
     resultKey: matchResultKey(m),
+    // Score for the exploration slots; null = not a candidate. Rows the user
+    // has already acted on teach nothing new.
+    exploreScore:
+      explore && m.primeEligible && status === "none" && !r.feedback ? explore(m) : null,
     subScore: m.subTrack.score,
     winProbability: m.winProbability,
     tier: m.tier,
