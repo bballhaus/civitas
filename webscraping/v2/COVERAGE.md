@@ -20,7 +20,8 @@ rich `prospective_bidders` / `bid_results` instead.
 | **OpenGov Procurement** | 9 code seeds + S3 dynamic registry (110+ CA agencies) | None expected for read-only public bids | ✓ Direct download from `attachment.url` returned by the detail API | — | **Active.** Direct JSON API at `api.procurement.opengov.com` (no Cloudflare on that host). Two-step scrape: `POST /api/v1/government/{slug}/project/public` for the listing, then `GET /api/v1/project/{id}` per row for full description + attachments + contact. ScrapingBee not in path. |
 | **Bonfire Procurement** | 16 verified CA portals (LAWA, MTC, EMWD, ACWD, EGUSD, MST, AC Transit, Alameda/Solano/Yolo Counties, Oakland, Irvine, OUSD, LACCD, Omnitrans, CalWater) + S3 dynamic registry | None needed | Public opportunity URLs (`*.bonfirehub.com/opportunities/{id}`) | — | **Active.** Direct unauthenticated JSON API (`PublicPortal/getOpenPublicOpportunitiesSectionData` + optional `getPastPublicOpportunitiesSectionData`) with department resolution and description-only LLM enrichment. |
 | **SAM.gov (Federal — CA)** | 1 (`sam_gov_ca`, Place of Performance = California) | Free `SAM_GOV_API_KEY` (env var or Secrets Manager `civitas/scraping/sam_gov`) | ✓ `resourceLinks` attachment URLs | ✓ Native `award` object when `--include-awarded` is used | **Active (requires key).** Official GSA Opportunities Public API v2 (`api.sam.gov/opportunities/v2/search`) with native 6-digit NAICS, federal set-aside types, primary contacts, and CA Place of Performance. |
-| **Agentic (LA City, SF City)** | 2 | n/a | n/a | n/a | **Disabled in registry.** LA fails DNS resolution on Lambda; SF URL is 404. |
+| **LA RAMP** | 1 (`la_ramp`; ~190 open bids from City of LA, LA County, LADWP, LAUSD, Port of LA) | None needed | Not scraped; the bid page needs a free RAMP account | — | **Active in registry.** Reads the city's CC0 open dataset (`data.lacity.org`, `hf3r-utnq`, hourly refresh) in one request. Title, agency, type, category and dates only, so requirements are unknown and LLM enrichment is skipped. LAWA rows are left out (covered by `bonfire_lawa`). LA County rows are cross-posts and may not be the county's full list. |
+| **Agentic (SF City)** | 1 | n/a | n/a | n/a | **Disabled in registry.** SF URL is 404. |
 
 LLM enrichment provider: Claude Haiku 4.5 (default) with prompt
 caching on the system prompt, with automatic key-aware fallback to
@@ -324,10 +325,10 @@ Attachment PDFs download with plain `requests.get` and feed into the
 existing PyMuPDF + Claude Haiku enrichment pipeline. ScrapingBee is
 not in the OpenGov path.
 
-### Agentic (LA City, SF City)
+### Agentic (SF City)
 
-Disabled in the registry. LA's `labavn.org` DNS-fails on Lambda; SF's
-contracting opportunities URL is a 404. Re-onboard via the agentic
+Disabled in the registry. SF's contracting opportunities URL is a 404.
+(LA City moved from `labavn.org` to RAMP and is covered by `la_ramp`.) Re-onboard via the agentic
 onboarding pipeline once the Cloudflare situation is resolved or
 alternate URLs are confirmed.
 
@@ -337,7 +338,7 @@ alternate URLs are confirmed.
 |---|---|---|
 | **PlanetBids gated docs require per-bid Prospective Bidder registration** | `public_documents` (for `*`-marked rows), `attachment_urls`, all LLM-extracted fields, `attachment_rollup` for all PlanetBids events | Per-agency vendor registration alone does NOT unlock private docs — clicking "Download" opens a "Become a Prospective Bidder" modal for each bid. Automating PB-status is a ToS / disclosure issue (Civitas would appear in every bid's prospective_bidders tab). Pragmatic answer: live with PlanetBids = market-intel-only and rely on Cal eProcure for LLM-extracted RFP fields. |
 | **BidSync detail pages require login** | `description`, `contact`, `attachment_urls` and downstream LLM fields for all BidSync events | Investigate vendor-account creation; or ToS questions; or skip in favour of agency-direct sources |
-| **Agentic scrapers disabled** | All fields for LA City, SF City | Re-onboard via discovery + onboarding pipeline |
+| **Agentic scrapers disabled** | All fields for SF City | Re-onboard via discovery + onboarding pipeline |
 | **Source doesn't expose the data** (Cal eProcure has no Prospective Bidders tab) | `prospective_bidders`, `bid_results`, `award` for Cal eProcure | Not unblock-able; intrinsic to the source |
 
 ## Implications for matching

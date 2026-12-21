@@ -139,7 +139,7 @@ jobs:
         timeout-minutes: 60
 
   # ---------------------------------------------------------------
-  # Job 4: Agentic sites (LA City, SF City)
+  # Job 4: LA RAMP (open-data feed) and agentic sites (SF City)
   # ---------------------------------------------------------------
   agentic:
     name: "Agentic sites"
@@ -147,7 +147,7 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       github.event.inputs.site == 'all' ||
-      github.event.inputs.site == 'la_city' ||
+      github.event.inputs.site == 'la_ramp' ||
       github.event.inputs.site == 'sf_city'
     steps:
       - uses: actions/checkout@v4
@@ -168,7 +168,7 @@ jobs:
         run: |
           SITE_INPUT="${{ github.event.inputs.site }}"
           if [[ "$SITE_INPUT" == "all" || "$SITE_INPUT" == "" ]]; then
-            for site_id in la_city sf_city; do
+            for site_id in la_ramp sf_city; do
               echo "=== Scraping $site_id ==="
               python -m webscraping.v2.orchestrator.runner --site "$site_id" || echo "WARN: $site_id failed"
             done

@@ -57,6 +57,7 @@ def _build_site_registry() -> dict[str, SiteConfig]:
     """Build the full site registry from all scraper modules."""
     from webscraping.v2.scrapers.bidsync import get_bidsync_site_configs
     from webscraping.v2.scrapers.bonfire import get_bonfire_site_configs
+    from webscraping.v2.scrapers.la_ramp import get_la_ramp_site_configs
     from webscraping.v2.scrapers.opengov import get_opengov_site_configs
     from webscraping.v2.scrapers.planetbids import get_planetbids_site_configs
     from webscraping.v2.scrapers.sam_gov import get_sam_gov_site_configs
@@ -86,6 +87,9 @@ def _build_site_registry() -> dict[str, SiteConfig]:
     # Add Bonfire agencies (verified CA airports, transit, water, counties, schools)
     registry.update(get_bonfire_site_configs())
 
+    # Add LA RAMP (City of LA open-data feed; also LA County, LADWP, LAUSD)
+    registry.update(get_la_ramp_site_configs())
+
     # Add SAM.gov federal opportunities (Place of Performance = California)
     registry.update(get_sam_gov_site_configs())
 
@@ -96,12 +100,11 @@ def _build_site_registry() -> dict[str, SiteConfig]:
 
     # Agentic sites (custom portals that aren't on PlanetBids/BidSync).
     # San Diego + Sacramento are now on PlanetBids; Oakland uses iSupplier (not scrapable).
-    # LA City (labavn.org) DNS-fails on Lambda; SF City URL was a 404 — both
-    # disabled until the agentic onboarding pipeline (which can re-discover
-    # the listing page) takes over. Keeping the entries so re-enabling is
-    # one config flip away.
+    # LA City moved from labavn.org to RAMP, now covered by la_ramp.
+    # SF City URL was a 404 — disabled until the agentic onboarding pipeline
+    # (which can re-discover the listing page) takes over. Keeping the entry
+    # so re-enabling is one config flip away.
     agentic_sites = [
-        ("la_city", "City of Los Angeles", "https://www.labavn.org/", False),
         (
             "sf_city",
             "City of San Francisco",
@@ -143,6 +146,10 @@ def get_scraper(site_config: SiteConfig, include_awarded: bool = False) -> BaseS
     if site_config.site_id.startswith("bonfire_"):
         from webscraping.v2.scrapers.bonfire import BonfireScraper
         return BonfireScraper(site_config)
+
+    if site_config.site_id == "la_ramp":
+        from webscraping.v2.scrapers.la_ramp import LARampScraper
+        return LARampScraper(site_config)
 
     if site_config.site_id.startswith("sam_gov"):
         from webscraping.v2.scrapers.sam_gov import SAMGovScraper
@@ -673,6 +680,10 @@ async def run_site(
             from webscraping.v2.scrapers.bonfire import BonfireScraper
             scraper = BonfireScraper(config, batch_offset=batch_offset, batch_size=batch_size)
             natively_batched = True
+        elif batch_size is not None and site_id == "la_ramp":
+            from webscraping.v2.scrapers.la_ramp import LARampScraper
+            scraper = LARampScraper(config, batch_offset=batch_offset, batch_size=batch_size)
+            natively_batched = True
         elif batch_size is not None and site_id.startswith("sam_gov"):
             from webscraping.v2.scrapers.sam_gov import SAMGovScraper
             scraper = SAMGovScraper(
@@ -814,6 +825,11 @@ async def run_site_batch(
     elif site_id.startswith("bonfire_"):
         from webscraping.v2.scrapers.bonfire import BonfireScraper
         scraper = BonfireScraper(
+            config, batch_offset=batch_offset, batch_size=batch_size
+        )
+    elif site_id == "la_ramp":
+        from webscraping.v2.scrapers.la_ramp import LARampScraper
+        scraper = LARampScraper(
             config, batch_offset=batch_offset, batch_size=batch_size
         )
     elif site_id.startswith("sam_gov"):

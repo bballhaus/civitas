@@ -9,6 +9,7 @@ export function portalLabel(sourceId: string | null | undefined): string {
   if (sourceId.startsWith("opengov_")) return "OpenGov";
   if (sourceId.startsWith("planetbids_")) return "PlanetBids";
   if (sourceId.startsWith("bidsync_")) return "BidSync";
+  if (sourceId === "la_ramp") return "LA RAMP";
   if (sourceId === "sf_city") return "SF City";
   return "source portal";
 }
