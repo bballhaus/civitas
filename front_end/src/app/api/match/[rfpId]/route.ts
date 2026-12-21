@@ -18,7 +18,7 @@ import { matchState, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { rawLicenseRequirements } from "@/lib/license-classes";
 import { matchResultKey } from "@/lib/match-learning-log";
-import { matchV2, type MatchResult } from "@/lib/matching-v2";
+import { hardRequirements, matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
 export async function GET(
@@ -31,7 +31,7 @@ export async function GET(
   }
 
   const { rfpId } = await context.params;
-  const [rfpRow, cachedRow] = await Promise.all([
+  const [rfpRow, cachedRow, profile] = await Promise.all([
     db
       .select()
       .from(rfpCache)
@@ -42,6 +42,7 @@ export async function GET(
       .from(matchState)
       .where(and(eq(matchState.userId, auth.userId), eq(matchState.rfpId, rfpId)))
       .limit(1),
+    getFullProfile(auth.userId),
   ]);
   if (rfpRow.length === 0) {
     return NextResponse.json({ error: "RFP not found" }, { status: 404 });
@@ -49,15 +50,13 @@ export async function GET(
 
   const rfp = rfpRow[0];
 
-  // Cache hit: return the pre-scored MatchResult directly. No FullProfile
-  // fetch needed (saves 6 queries).
+  // Cache hit: return the pre-scored MatchResult directly.
   let m: MatchResult | null = cachedRow[0]?.matchData
     ? (cachedRow[0].matchData as MatchResult)
     : null;
 
   // Cache miss: score live. Same matchV2 as the rescore writer.
   if (!m) {
-    const profile = await getFullProfile(auth.userId);
     if (!profile) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }
@@ -129,7 +128,7 @@ export async function GET(
       primeEligible: m.primeEligible,
       subEligible: m.subEligible,
       gateFailures: m.gateFailures,
-      requirementsToCheck: m.requirementsToCheck ?? [],
+      hardRequirements: profile ? hardRequirements(profile, rfp) : [],
       incumbent: m.incumbent,
       dataQuality: m.dataQuality,
       breakdown: m.breakdown,

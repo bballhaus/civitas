@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { hardRequirements, matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
 import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
@@ -598,4 +598,74 @@ test("certifications picked from the list match spelled-out requirements", () =>
   assert.equal(eligible("sdvosb", "Service-Disabled Veteran-Owned Small Business"), true);
   assert.equal(eligible("wosb", "Economically Disadvantaged Women-Owned Small Business"), false);
   assert.equal(eligible("sb", "Veteran-Owned Small Business"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Hard requirements list
+// ---------------------------------------------------------------------------
+
+test("hard requirements: each row has a status, in the RFP's wording", () => {
+  const profile = makeProfile({ licenses: [license("C-20")], certifications: [cert("sb")], govExperience: ["none"] });
+  const rfp = makeRfp({
+    licensesRequired: ["C-20", "A"],
+    certificationsRequired: ["DVBE", "Live Scan", "Lobbying certification"],
+    setAsideLockout: ["Small Business"],
+    requiresPastGovExp: true,
+    raw: {
+      licenses_required: ["C-20 HVAC Contractor License", "CSLB A License", "Architect License"],
+      clearances_required: ["Secret"],
+    },
+  });
+  assert.deepEqual(
+    hardRequirements(profile, rfp).map((r) => [r.label, r.text, r.status]),
+    [
+      ["License", "C-20 HVAC Contractor License", "met"],
+      ["License", "CSLB A License", "missing"],
+      ["License", "Architect License", "unrecognized"],
+      ["Certification", "DVBE", "missing"],
+      ["Certification", "Live Scan", "unrecognized"],
+      ["Set-aside", "Small Business", "met"],
+      ["Clearance", "Secret", "unrecognized"],
+      ["Experience", "Past government contracts", "missing"],
+    ],
+  );
+});
+
+test("hard requirements: a missing row appears exactly when prime is blocked", () => {
+  const area = { kind: "city", name: "San Jose", isHard: true, radiusMiles: null };
+  const profiles = [
+    makeProfile(),
+    makeProfile({ licenses: [license("C-12")], certifications: [cert("sb")], naicsCodes: ["238210"] }),
+    makeProfile({ workAreas: [area] as FullProfile["workAreas"], govExperience: ["none"] }),
+  ];
+  const rfps = [
+    makeRfp(),
+    makeRfp({ licensesRequired: ["A or C-12"] }),
+    makeRfp({ licensesRequired: ["A"], certificationsRequired: ["Class A license"] }),
+    makeRfp({ licensesRequired: null, raw: { licenses_required: ["CSLB A License"] } }),
+    makeRfp({ certificationsRequired: ["DVBE"] }),
+    makeRfp({ setAsideLockout: ["Small Business"] }),
+    makeRfp({ setAsideLockout: ["Partial Small Business Set-Aside"] }),
+    makeRfp({ setAsideLockout: ["DVBE", "Coastal vendors"] }),
+    makeRfp({ location: "San Diego, CA" }),
+    makeRfp({ location: "Jefferson Street", agency: "Department of General Services" }),
+    makeRfp({ requiresPastGovExp: true }),
+    makeRfp({ naicsCodes: ["561720"] }),
+  ];
+  for (const profile of profiles) {
+    for (const rfp of rfps) {
+      const rows = hardRequirements(profile, rfp);
+      const { primeEligible, gateFailures } = matchV2(profile, rfp);
+      assert.equal(!rows.some((r) => r.status === "missing"), primeEligible, JSON.stringify({ rows, gateFailures }));
+    }
+  }
+});
+
+test("hard requirements: a preferred area doesn't satisfy a hard travel limit", () => {
+  const area = (name: string, isHard: boolean) => ({ kind: "city", name, isHard, radiusMiles: null });
+  const profile = makeProfile({
+    workAreas: [area("San Jose", true), area("Smallville", false)] as FullProfile["workAreas"],
+  });
+  const rfp = makeRfp({ location: "Smallville", agency: "Department of General Services" });
+  assert.equal(hardRequirements(profile, rfp).find((r) => r.label === "Work location")?.status, "unrecognized");
 });
