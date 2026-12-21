@@ -109,6 +109,11 @@ export interface MatchResult {
   };
   // Aggregate disqualifier reasons surfaced when primeEligible=false.
   gateFailures: string[];
+  // Provenance for the learning log. Optional because MatchResults cached in
+  // match_state before these fields existed don't have them.
+  softBonus?: number;
+  weightsVersion?: string;
+  modelVersion?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +130,13 @@ export interface MatchResult {
 // the RFP's NAICS list. The two are paired by design: Capability says "you
 // CAN do this work," Specialty says "you specifically chose this." Scope
 // is the dollar-value/budget-band scorer (unchanged from v1).
-const WEIGHTS: Record<string, number> = {
+//
+// Bump WEIGHTS_VERSION whenever a value here changes, and MODEL_VERSION
+// whenever a scorer's logic changes. Logged impressions carry both, and
+// training can't separate old scores from new ones without them.
+export const WEIGHTS_VERSION = "hand-tuned-1";
+export const MODEL_VERSION = "matching-v2.0";
+export const WEIGHTS: Record<string, number> = {
   capability: 0.4,
   specialty: 0.1,
   scope: 0.15,
@@ -178,6 +189,9 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
     breakdown: primeBreakdown,
     subTrack: sub,
     gateFailures,
+    softBonus,
+    weightsVersion: WEIGHTS_VERSION,
+    modelVersion: MODEL_VERSION,
   };
 }
 
@@ -206,7 +220,7 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // canonical_id overlap. Profile holds certifications with kind='hard'.
   if (rfp.certificationsRequired && rfp.certificationsRequired.length > 0) {
     const heldHard = new Set(
-      profile.certifications.filter((c) => c.kind === "hard").map((c) => c.canonicalId),
+      profile.certifications.filter((c) => c.kind === "hard").flatMap((c) => heldCertIds(c.canonicalId)),
     );
     // Onboarding stores DIR public works registration as a license.
     if (profile.licenses.some((l) => l.licenseClass.toUpperCase() === "DIR")) heldHard.add("dir");
@@ -223,7 +237,7 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // Set-aside lockout (e.g. small-business-only). Profile must qualify for
   // at least one of the lockouts to be eligible as prime.
   if (rfp.setAsideLockout && rfp.setAsideLockout.length > 0) {
-    const held = new Set(profile.certifications.map((c) => c.canonicalId));
+    const held = new Set(profile.certifications.flatMap((c) => heldCertIds(c.canonicalId)));
     const qualifies = rfp.setAsideLockout.some(
       (s) => isPartialSetAside(s) || setAsideQualifiers(s).some((c) => held.has(c)),
     );
@@ -257,7 +271,8 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // codes — unknown on either side falls through to "pass" so we don't
   // lock out profiles that haven't yet picked NAICS or RFPs from
   // sources without NAICS extraction.
-  const primaryNaics = rfp.naicsCodes?.[0];
+  // Codes outside our catalog count as unknown: no vendor can select them.
+  const primaryNaics = rfp.naicsCodes?.find((c) => c in NAICS_MAP);
   const profileNaics = profile.naicsCodes ?? [];
   if (primaryNaics && profileNaics.length > 0) {
     const bestSim = Math.max(
@@ -289,22 +304,39 @@ function isPartialSetAside(label: string): boolean {
   return /\bpartial\b/i.test(label);
 }
 
-// Which certifications qualify a vendor for a set-aside. SAM.gov labels look like
-// "Service-Disabled Veteran-Owned Small Business (SDVOSB) Set-Aside (FAR 19.14)",
-// so test the narrow programs before plain small business.
+// The federal small business program a label or certification names, if any.
+// Handles SAM.gov labels ("Service-Disabled Veteran-Owned Small Business
+// (SDVOSB) Set-Aside (FAR 19.14)") and certifications typed in at onboarding.
+// Order matters: the narrower programs contain the wording of the broader ones.
+function federalProgram(text: string): string | null {
+  if (/EDWOSB|economically disadvantaged (WOSB|wom[ae]n)/i.test(text)) return "edwosb";
+  if (/WOSB|wom[ae]n[\s-]owned small business/i.test(text)) return "wosb";
+  if (/SDVOSB|service[\s-]disabled veteran/i.test(text)) return "sdvosb";
+  if (/VOSB|veteran[\s-]owned small business/i.test(text)) return "vosb";
+  if (/\b8\s?\(?a\b/i.test(text)) return "8a";
+  if (/HUBZone/i.test(text)) return "hubzone";
+  return null;
+}
+
+// Which certifications qualify a vendor for a set-aside.
 function setAsideQualifiers(label: string): string[] {
-  if (/EDWOSB|economically disadvantaged (women|woman)/i.test(label)) return ["edwosb"];
-  if (/WOSB|(women|woman)-owned small business/i.test(label)) return ["wosb", "edwosb"];
-  if (/SDVOSB|service-disabled veteran/i.test(label)) return ["sdvosb"];
-  if (/VOSB|veteran-owned small business/i.test(label)) return ["vosb", "sdvosb"];
-  if (/\b8\s?\(?a\b/i.test(label)) return ["8a"];
-  if (/HUBZone/i.test(label)) return ["hubzone"];
+  const program = federalProgram(label);
+  if (program === "wosb") return ["wosb", "edwosb"];
+  if (program === "vosb") return ["vosb", "sdvosb"];
+  if (program) return [program];
   // Every federal program above also requires being a small business.
   if (/total small business|small business set-aside/i.test(label)) {
     return ["sb", "8a", "hubzone", "sdvosb", "vosb", "wosb", "edwosb"];
   }
   const cert = canonicalizeCert(label);
   return cert ? [cert] : [];
+}
+
+// IDs a held certification answers to. Ones typed in at onboarding are stored as
+// a slug of the full name, e.g. "veteran_owned_small_business".
+function heldCertIds(canonicalId: string): string[] {
+  const program = federalProgram(canonicalId.replace(/_/g, " "));
+  return program ? [canonicalId, program] : [canonicalId];
 }
 
 // Forms a bidder signs and submits with the bid. PDF extraction reports them as
@@ -337,7 +369,8 @@ function canonicalizeCert(s: string): string | null {
     iso_9001: "iso_9001",
     iso_9001_2015: "iso_9001",
   };
-  return aliases[norm] ?? norm;
+  // Same names set-asides use, so the IDs picked at onboarding match.
+  return aliases[norm] ?? federalProgram(s) ?? norm;
 }
 
 // ---------------------------------------------------------------------------

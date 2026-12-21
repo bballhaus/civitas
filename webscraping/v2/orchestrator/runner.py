@@ -547,6 +547,15 @@ def _attachment_urls_unchanged(prior: EnrichedEvent, raw: RawScrapedEvent) -> bo
     return set(prior.attachment_urls) == set(raw.attachment_urls)
 
 
+def _prior_extracted_location(prior: EnrichedEvent) -> list[str]:
+    if prior.extracted_location:
+        return [prior.extracted_location]
+    # prior.location came from the agency, which may have since withdrawn it.
+    if prior.official_location and prior.location == prior.official_location:
+        return []
+    return [prior.location] if prior.location and prior.location != "California" else []
+
+
 def _extraction_from_prior(prior: EnrichedEvent) -> AttachmentExtraction:
     rollup = prior.attachment_rollup if isinstance(prior.attachment_rollup, dict) else {}
     return AttachmentExtraction(
@@ -566,9 +575,7 @@ def _extraction_from_prior(prior: EnrichedEvent) -> AttachmentExtraction:
             prior.estimated_value if prior.estimated_value and prior.estimated_value != "TBD" else None
         ),
         contract_duration=prior.contract_duration,
-        location_details=(
-            [prior.location] if prior.location and prior.location != "California" else []
-        ),
+        location_details=_prior_extracted_location(prior),
         onsite_required=None,
         key_requirements_summary=(rollup.get("summary") if rollup else None) or "Unknown",
         deliverables=list(prior.deliverables),

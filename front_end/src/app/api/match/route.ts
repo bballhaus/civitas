@@ -18,6 +18,7 @@ import { db } from "@/db/client";
 import { matchState, profiles, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
+import { matchResultKey } from "@/lib/match-learning-log";
 import { rescoreUserMatches } from "@/lib/match-rescore";
 import { notWithdrawnClause, visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
@@ -188,6 +189,7 @@ function shapeRow(r: CachedShapeInput, m: MatchResult) {
     capabilities: r.capabilities ?? [],
     naicsCodes: r.naicsCodes ?? [],
     score: m.score,
+    resultKey: matchResultKey(m),
     subScore: m.subTrack.score,
     winProbability: m.winProbability,
     tier: m.tier,
