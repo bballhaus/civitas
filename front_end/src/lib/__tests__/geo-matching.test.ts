@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { haversineMiles, matchWorkAreas, resolveCaliforniaPlace } from "../geo-matching";
+import { haversineMiles, isWithinHardWorkAreas, matchWorkAreas, resolveCaliforniaPlace } from "../geo-matching";
 
 describe("geo-matching (California hierarchy + radius)", () => {
   it("matches a city inside a county work area", () => {
@@ -84,5 +84,20 @@ describe("geo-matching (California hierarchy + radius)", () => {
     ]);
     assert.equal(res.matched, true);
     assert.equal(res.strength, "nearby");
+  });
+});
+
+describe("hard work area limits", () => {
+  const oakland = { kind: "city" as const, name: "Oakland", isHard: true, radiusMiles: null };
+  it("keeps other cities out of a hard city limit", () => {
+    assert.equal(isWithinHardWorkAreas("Oakland, CA", [oakland]), true);
+    assert.equal(isWithinHardWorkAreas("Fremont, CA", [oakland]), false);
+  });
+  it("allows nearby cities inside an explicit radius", () => {
+    assert.equal(isWithinHardWorkAreas("Fremont, CA", [{ ...oakland, radiusMiles: 40 }]), true);
+  });
+  it("allows any city in a hard county limit", () => {
+    const county = { kind: "county" as const, name: "Alameda County", isHard: true, radiusMiles: null };
+    assert.equal(isWithinHardWorkAreas("Fremont, CA", [county]), true);
   });
 });

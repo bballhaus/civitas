@@ -98,9 +98,11 @@ function ContractsPageInner() {
         const fd = new FormData();
         fd.append("document", file);
         const res = await fetch("/api/contracts/v2/", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          errors.push(`${file.name}: ${data.error || `Upload failed (${res.status})`}`);
+        // The host rejects oversized files with a plain-text 413.
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          const reason = res.status === 413 ? "File is too large" : `Upload failed (${res.status})`;
+          errors.push(`${file.name}: ${data?.error || reason}`);
           continue;
         }
         if (data.isRfpSolicitation) {

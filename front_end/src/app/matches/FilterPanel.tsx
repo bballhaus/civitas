@@ -219,7 +219,9 @@ export function applyFilters<T extends FilterableMatch>(rows: T[], f: FilterStat
       const hay = `${m.title} ${m.agency ?? ""} ${m.location ?? ""}`.toLowerCase();
       if (!hay.includes(qLower)) return false;
     }
-    const activeScore = f.eligibility === "sub" ? (m.subScore ?? m.score) : m.score;
+    // Test the same score the card shows.
+    const useSubScore = f.eligibility === "sub" || f.sortBy === "subScore";
+    const activeScore = useSubScore ? (m.subScore ?? m.score) : m.score;
     if (activeScore < f.minScore) return false;
     if (f.hideIncumbents && m.incumbentState === "likely") return false;
     if (f.hideThinData && m.dataQuality.coverage === "thin") return false;

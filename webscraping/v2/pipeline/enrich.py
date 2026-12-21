@@ -473,10 +473,6 @@ def merge_extractions(extractions: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge multiple per-PDF extractions (union lists, first non-null scalars)."""
     if not extractions:
         return {}
-    if len(extractions) == 1:
-        merged = dict(extractions[0])
-        merged["key_dates"] = _merge_key_dates([merged])
-        return merged
 
     merged: dict[str, Any] = {}
     for field in LIST_FIELDS:
@@ -497,6 +493,9 @@ def merge_extractions(extractions: list[dict[str, Any]]) -> dict[str, Any]:
             if val is not None and val != "Unknown" and val != "":
                 merged[field] = val
                 break
+    # The model has no "missing" value for this one: a null would fail
+    # validation and discard everything else extracted for the event.
+    merged["key_requirements_summary"] = merged["key_requirements_summary"] or "Unknown"
 
     merged["key_dates"] = _merge_key_dates(extractions)
     return merged

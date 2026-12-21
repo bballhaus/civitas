@@ -8,6 +8,7 @@
 // knows whether they're reading full extracted requirements or just a title.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { buildAttachmentLinks } from "@/lib/attachment-links";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { AppHeader } from "@/components/AppHeader";
@@ -133,15 +134,6 @@ function formatUsd(n: number | null): string {
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `$${Math.round(n / 1_000)}k`;
   return `$${n}`;
-}
-
-// Portals prefix uploads with a UUID and use underscores for spaces; show the
-// human part of the name.
-function attachmentLabel(filename: string): string {
-  return filename
-    .replace(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[_-]?/i, "")
-    .replace(/_/g, " ")
-    .trim();
 }
 
 export default function RfpDetailPage() {
@@ -1202,38 +1194,21 @@ export default function RfpDetailPage() {
           profile={profile as Record<string, unknown> | null}
         />
 
-        {/* Attachments — prefer S3-mirrored PDFs (served via /api/attachments/);
-            fall back to original source URLs only when no mirror exists. */}
+        {/* Attachments — S3-mirrored PDFs (served via /api/attachments/) first,
+            then source files, via the portal page when their link has expired. */}
         {(() => {
-          const mirrors = data.rfp.mirroredAttachments ?? [];
-          const fallback = (data.rfp.attachmentUrls ?? []).filter(
-            (url) => url && !url.startsWith("planetbids://"),
-          );
-          type Link = { href: string; label: string; key: string };
-          const links: Link[] = [
-            ...mirrors.map((m, i) => ({
-              href: `/api/attachments/${m.s3Key}`,
-              label: attachmentLabel(m.filename) || `Attachment ${i + 1}`,
-              key: `mirror-${m.s3Key}`,
-            })),
-            ...(mirrors.length === 0
-              ? fallback.map((url, i) => {
-                  let label = `Attachment ${i + 1}`;
-                  try {
-                    const u = new URL(url);
-                    const last = u.pathname.split("/").filter(Boolean).pop();
-                    if (last) label = attachmentLabel(decodeURIComponent(last));
-                  } catch {}
-                  return { href: url, label, key: `src-${url}-${i}` };
-                })
-              : []),
-          ];
+          const links = buildAttachmentLinks(data.rfp);
           if (links.length === 0) return null;
           return (
             <section className="mt-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">
                 Attachments ({links.length})
               </h2>
+              {links.some((l) => l.viaPortal) && (
+                <p className="text-xs text-slate-500 mb-3">
+                  Open these from the RFP&apos;s page on {portalLabel(data.rfp.sourceId)}.
+                </p>
+              )}
               <ul className="space-y-2">
                 {links.map((link, idx) => (
                   <li key={link.key}>
