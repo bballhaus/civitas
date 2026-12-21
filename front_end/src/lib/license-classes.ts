@@ -11,7 +11,8 @@ const KNOWN = new Set<string>(LICENSE_CLASSES.map((l) => l.value));
 
 /** Every known license class mentioned in the text, in order, deduplicated. */
 export function parseLicenseClasses(text: string): string[] {
-  const s = text.toUpperCase().trim();
+  // Quotes only get in the way: Class "A", Contractor's.
+  const s = text.toUpperCase().replace(/["'“”‘’]/g, "").trim();
   if (KNOWN.has(s)) return [s];
 
   const found: { at: number; cls: string }[] = [];
@@ -24,7 +25,7 @@ export function parseLicenseClasses(text: string): string[] {
   if (!/\bCDL\b|\bDRIVER/.test(s)) {
     // Covers "Class A", "Class A or B", "Class C-10 or B".
     const lists = s.matchAll(
-      /\bCLASS(?:IFICATION)?\s+((?:C[-\s]?\d{1,2}|B-2|[AB])\b(?:\s*(?:,|\/|&|\bOR\b|\bAND\b)\s*(?:(?:OR|AND|CLASS)\s+)*(?:C[-\s]?\d{1,2}|B-2|[AB])\b)*)/g,
+      /\b(?:CLASS(?:IFICATION)?|TYPE)\s*:?\s+((?:C[-\s]?\d{1,2}|B-2|[AB])\b(?:\s*(?:,|\/|&|\bOR\b|\bAND\b)\s*(?:(?:OR|AND|CLASS)\s+)*(?:C[-\s]?\d{1,2}|B-2|[AB])\b)*)/g,
     );
     for (const list of lists) {
       const start = list.index + list[0].length - list[1].length;
@@ -32,9 +33,22 @@ export function parseLicenseClasses(text: string): string[] {
         found.push({ at: start + m.index, cls: m[0] });
       }
     }
-    // "A - General Engineering", "B General Building"
-    for (const m of s.matchAll(/\b(A|B)\b\s*[-–—(]?\s*GENERAL (?:ENGINEERING|BUILDING)/g)) {
-      found.push({ at: m.index, cls: m[1] });
+    // The classes by name: "General Engineering Contractor (A)".
+    for (const m of s.matchAll(/\bGENERAL ENGINEERING\b/g)) found.push({ at: m.index, cls: "A" });
+    for (const m of s.matchAll(/\bGENERAL BUILDING\b/g)) found.push({ at: m.index, cls: "B" });
+    // A bare letter next to "license". "A" is also an article ("must hold a
+    // license"), so it needs a word before it that an article wouldn't follow.
+    const bare = [
+      /^([AB]) LICENSE$/g,
+      /\b(?:CSLB|CALIFORNIA|STATE|BOARD|VALID|CURRENT|ACTIVE|GENERAL|CONTRACTORS?) ([AB])(?: CONTRACTORS?)? LICENSE\b/g,
+      /\bLICENSE:? ([AB])$/g,
+      /\b(B) LICENSE\b/g,
+    ];
+    for (const pattern of bare) {
+      for (const m of s.matchAll(pattern)) found.push({ at: m.index, cls: m[1] });
+    }
+    for (const m of s.matchAll(/\b([AB]) ?(?:OR|AND|\/|&) ?([AB]) LICENSE\b/g)) {
+      found.push({ at: m.index, cls: m[1] }, { at: m.index + 1, cls: m[2] });
     }
   }
 
