@@ -403,3 +403,23 @@ test("a partial set-aside leaves the rest open to anyone", () => {
   const rfp = makeRfp({ setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] });
   assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
 });
+
+test("certifications typed in by name count for set-asides", () => {
+  // IDs exactly as the onboarding form slugs them.
+  const edwosb = makeRfp({ setAsideLockout: ["Economically Disadvantaged WOSB (EDWOSB) Program Set-Aside"] });
+  const vosb = makeRfp({ setAsideLockout: ["Veteran-Owned Small Business Set-Aside"] });
+  const eligible = (id: string, rfp: RfpCacheRow) =>
+    matchV2(makeProfile({ certifications: [cert(id)] }), rfp).primeEligible;
+  assert.equal(eligible("economically_disadvantaged_women_owned_small_business", edwosb), true);
+  assert.equal(eligible("economically_disadvantaged_wosb", edwosb), true);
+  assert.equal(eligible("women_owned_small_business", edwosb), false);
+  assert.equal(eligible("veteran_owned_small_business", vosb), true);
+  assert.equal(eligible("service_disabled_veteran_owned_small_business", vosb), true);
+});
+
+test("a NAICS code outside the catalog doesn't rule vendors out", () => {
+  const profile = makeProfile({ naicsCodes: ["238210"] });
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999"] })).primeEligible, true);
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "238210"] })).primeEligible, true);
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "561720"] })).primeEligible, false);
+});
