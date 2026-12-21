@@ -73,19 +73,12 @@ export async function POST(request: Request) {
   // Wrap the handler body so we always emit a structured JSON error
   // instead of a blank 500. Vercel's default 500 is content-length: 0,
   // which is impossible to debug from the EventBridge/Lambda side.
-  // This is the only hourly hook the app has, so it also finishes account
-  // deletions whose file cleanup failed when they were requested. Never
-  // throws, and never blocks the roundup.
-  const deletions = await retryPendingDeletions().catch((err) => {
-    console.error("[cron/daily-roundup] pending-deletion retry crashed:", err);
-    return null;
-  });
-  if (deletions && (deletions.finished > 0 || deletions.pending > 0)) {
-    console.log("[cron/daily-roundup] pending account deletions:", deletions);
-  }
-
   try {
-    return await runRoundup();
+    // Roundups go out first: they are tied to each user's local 7am hour
+    // and a missed hour is not made up later.
+    const response = await runRoundup();
+    await retryDeletionsAfterRoundup();
+    return response;
   } catch (err) {
     console.error("[cron/daily-roundup] handler crashed:", err);
     const message = err instanceof Error ? err.message : String(err);
@@ -100,6 +93,21 @@ export async function POST(request: Request) {
       { error: "Internal error", message },
       { status: 500 },
     );
+  }
+}
+
+// This is the only scheduled hook the app has, so it also finishes account
+// deletions whose file cleanup failed when they were requested. It runs
+// after the roundup, is bounded (see retryPendingDeletions) and never
+// throws, so cleanup can neither delay nor fail the emails.
+async function retryDeletionsAfterRoundup(): Promise<void> {
+  try {
+    const result = await retryPendingDeletions();
+    if (result.finished + result.failed + result.skipped > 0) {
+      console.log("[cron/daily-roundup] pending account deletions:", result);
+    }
+  } catch (err) {
+    console.error("[cron/daily-roundup] pending-deletion retry crashed:", err);
   }
 }
 

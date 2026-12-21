@@ -4,7 +4,7 @@
 // old S3 user-json approach. Password hashing happens in the auth library;
 // this file only persists the already-hashed value.
 
-import { eq, isNotNull, sql } from "drizzle-orm";
+import { asc, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "../client";
 import { users, profiles, type User } from "../schema";
 
@@ -110,9 +110,19 @@ export async function markDeletionRequested(userId: string): Promise<void> {
     .where(eq(users.id, userId));
 }
 
-/** Accounts closed by their owner whose cleanup has not finished yet. */
-export async function getUsersPendingDeletion(): Promise<User[]> {
-  return db.select().from(users).where(isNotNull(users.deletionRequestedAt));
+/**
+ * Ids of accounts closed by their owner whose cleanup has not finished,
+ * oldest request first. Ids only: cleanup re-reads each row under a lock,
+ * so nothing acts on a copy that may be stale by the time it is processed.
+ */
+export async function getUserIdsPendingDeletion(limit: number): Promise<string[]> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(isNotNull(users.deletionRequestedAt))
+    .orderBy(asc(users.deletionRequestedAt))
+    .limit(limit);
+  return rows.map((r) => r.id);
 }
 
 /** Invalidate every session the user has. Returns the new version. */
@@ -130,13 +140,4 @@ export async function updateEmail(userId: string, email: string): Promise<void> 
     .update(users)
     .set({ email: email.toLowerCase(), emailVerified: true, updatedAt: new Date() })
     .where(eq(users.id, userId));
-}
-
-/**
- * Delete the user row. Every user-owned table references users.id with
- * ON DELETE CASCADE, so this removes the profile, contracts, claims, match
- * state, tasks, generated documents and account tokens in one statement.
- */
-export async function deleteUser(userId: string): Promise<void> {
-  await db.delete(users).where(eq(users.id, userId));
 }

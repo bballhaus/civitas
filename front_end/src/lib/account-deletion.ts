@@ -17,10 +17,13 @@
 //
 // If step 2 fails, the account stays closed and pending.
 // retryPendingDeletions() (run from the hourly cron) picks it up again;
-// every step is safe to repeat.
+// every step is safe to repeat. Steps 2 and 3 run under an exclusive claim
+// on the account (see finishDeletion).
 
-import type { User } from "@/db/schema";
-import { deleteUser, getUsersPendingDeletion, markDeletionRequested } from "@/db/queries/users";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { db } from "@/db/client";
+import { users, type User } from "@/db/schema";
+import { getUserIdsPendingDeletion, markDeletionRequested } from "@/db/queries/users";
 import { deleteAccountTokens } from "@/db/queries/account-tokens";
 import { getObjectJSONStrict, purgeObjectVersions } from "./s3";
 import { getUserUploadPrefix, userDataKey, type UserData } from "./user-data";
@@ -63,21 +66,60 @@ async function purgeFiles(user: User): Promise<void> {
   if (legacy) await unregisterEmail(user.email);
 }
 
-/** Steps 2 to 4. Safe to repeat for an account that is already closed. */
-async function finishDeletion(user: User): Promise<void> {
-  try {
-    await purgeFiles(user);
-  } catch (err) {
-    throw new AccountFilesError(err);
-  }
+/**
+ * Steps 2 to 4, under an exclusive claim on the account.
+ *
+ * The request that asked for the deletion and the hourly retry can both
+ * reach the same account. Without a claim, one could delete the row (which
+ * releases the username) while the other is still queued with a stale copy,
+ * and that stale worker would later purge the username-keyed legacy JSON of
+ * whoever registered the name next.
+ *
+ * So the whole cleanup runs inside one transaction that holds a row lock
+ * (FOR UPDATE SKIP LOCKED) on the users row:
+ *   - a second worker cannot get the lock and skips the account ("busy");
+ *   - a worker holding a stale copy finds no pending row and does nothing
+ *     ("gone"), because the row is re-read under the lock and only that
+ *     fresh copy is used;
+ *   - the row, and with it the username, cannot be released until this
+ *     worker has finished every username-keyed purge.
+ */
+async function finishDeletion(userId: string): Promise<"done" | "busy" | "gone"> {
+  const outcome = await db.transaction(async (tx) => {
+    const [exists] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, userId), isNotNull(users.deletionRequestedAt)))
+      .limit(1);
+    if (!exists) return "gone" as const;
 
-  await deleteUser(user.id);
+    const [claimed] = await tx
+      .select()
+      .from(users)
+      .where(and(eq(users.id, userId), isNotNull(users.deletionRequestedAt)))
+      .limit(1)
+      .for("update", { skipLocked: true });
+    // The row exists but could not be locked: another worker has it.
+    if (!claimed) return "busy" as const;
 
-  try {
-    await purgeObjectVersions({ prefix: `uploads/${user.id}/` });
-  } catch (err) {
-    console.error(`[account-deletion] post-delete sweep failed for user ${user.id}:`, err);
+    try {
+      await purgeFiles(claimed);
+    } catch (err) {
+      throw new AccountFilesError(err);
+    }
+    await tx.delete(users).where(eq(users.id, claimed.id));
+    return "done" as const;
+  });
+
+  if (outcome === "done") {
+    // Keyed by the immutable user id, so it is safe outside the claim.
+    try {
+      await purgeObjectVersions({ prefix: `uploads/${userId}/` });
+    } catch (err) {
+      console.error(`[account-deletion] post-delete sweep failed for user ${userId}:`, err);
+    }
   }
+  return outcome;
 }
 
 /**
@@ -88,25 +130,46 @@ async function finishDeletion(user: User): Promise<void> {
 export async function deleteAccount(user: User): Promise<void> {
   await markDeletionRequested(user.id);
   await deleteAccountTokens(user.id);
-  await finishDeletion(user);
+  if ((await finishDeletion(user.id)) === "busy") {
+    throw new AccountFilesError(new Error("cleanup is already running in another worker"));
+  }
 }
+
+// Retry limits. The retry shares an invocation with the daily roundup (the
+// only scheduled hook the app has), so it must stay small and bounded.
+const RETRY_MAX_ACCOUNTS = 5;
+const RETRY_BUDGET_MS = 20_000;
 
 /**
  * Finish deletions that could not complete when they were requested.
- * Never throws; returns how many finished and how many are still pending.
+ * Never throws. Handles at most RETRY_MAX_ACCOUNTS, oldest request first,
+ * and starts no new account once RETRY_BUDGET_MS has passed; the rest wait
+ * for the next run.
  */
-export async function retryPendingDeletions(): Promise<{ finished: number; pending: number }> {
+export async function retryPendingDeletions(): Promise<{
+  finished: number;
+  failed: number;
+  skipped: number;
+}> {
+  const started = Date.now();
   let finished = 0;
-  let pending = 0;
-  for (const user of await getUsersPendingDeletion()) {
+  let failed = 0;
+  let skipped = 0;
+  const pendingIds = await getUserIdsPendingDeletion(RETRY_MAX_ACCOUNTS);
+  for (const userId of pendingIds) {
+    if (Date.now() - started > RETRY_BUDGET_MS) {
+      skipped++;
+      continue;
+    }
     try {
-      await finishDeletion(user);
-      finished++;
+      const outcome = await finishDeletion(userId);
+      if (outcome === "done") finished++;
+      else if (outcome === "busy") skipped++;
     } catch (err) {
-      pending++;
+      failed++;
       const cause = err instanceof AccountFilesError ? err.cause : err;
-      console.error(`[account-deletion] retry failed for user ${user.id}:`, cause);
+      console.error(`[account-deletion] retry failed for user ${userId}:`, cause);
     }
   }
-  return { finished, pending };
+  return { finished, failed, skipped };
 }
