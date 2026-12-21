@@ -114,7 +114,7 @@ async function saveContractsList(
   const profile = (data.profile as Record<string, unknown>) || {};
   profile.uploaded_documents = contractsList;
   data.profile = profile;
-  await saveUserData(username, data as any);
+  await saveUserData(username, data as unknown as Parameters<typeof saveUserData>[1]);
   return true;
 }
 

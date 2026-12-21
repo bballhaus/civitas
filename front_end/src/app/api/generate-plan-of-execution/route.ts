@@ -1,135 +1,169 @@
 import { NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
 import { chatCompletion } from "@/lib/llm";
+import { promptFacts } from "@/lib/prompt-facts";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { recordEvent, recordError } from "@/lib/event-log";
+import { db } from "@/db/client";
+import { rfpCache } from "@/db/schema";
+import { getFullProfile } from "@/db/queries/profile";
+import { matchV2 } from "@/lib/matching-v2";
+import { saveGeneratedDocument } from "@/lib/generated-docs";
 
-const PROMPT = `You are an expert government contracting consultant creating an INTERNAL planning document for a vendor considering pursuing an RFP. This document is for internal use only—it is NOT a proposal to submit. It helps the user plan and decide whether to bid.
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
-You will be given:
-1) Complete RFP information: title, agency, description, requirements, deadline, estimated value, location, contract type, capabilities sought, certifications required, contact info, etc.
-2) The user's full profile: company name, industries, capabilities, certifications, clearances, NAICS codes, service areas (cities/counties), agency experience, contract types, and size status
-
-Your task: Write an internal Plan of Execution that outlines:
-
-1. **Contract Requirements Summary** – What must be delivered according to the RFP: scope, deliverables, timeline, compliance requirements, certifications needed, and any critical terms or constraints.
-
-2. **Capability Gap Analysis** – Compare what the RFP requires vs. what you already have:
-   - **Capabilities**: List required capabilities from the RFP. For each, state whether you have it (from profile), partially have it, or would need to acquire it. Be specific.
-   - **Certifications**: Required certifications vs. your certifications. Flag any gaps.
-   - **Location/Service Area**: Whether your service areas align with the RFP location. Note any travel or local presence needs.
-   - **Agency Experience**: Whether you have worked with this agency before. Note relevance.
-
-3. **Action Items to Close Gaps** – This is the MOST IMPORTANT section. For EVERY gap identified in the Capability Gap Analysis, provide a definitive, concrete action item. Do NOT be vague. Each action item MUST include:
-   - **What** specifically needs to be done (e.g. "Apply for ISO 27001 certification through [registrar]", NOT "consider getting certified")
-   - **How** to accomplish it (specific steps, resources, or partners needed)
-   - **Timeline** estimate (e.g. "2-4 weeks", "before submission deadline")
-   - **Priority** level (Critical / High / Medium / Low) based on whether it's a hard requirement or a competitive advantage
-
-   Organize action items into categories:
-   - **Certifications & Compliance**: Steps to obtain missing certifications or meet compliance requirements
-   - **Capability Building**: How to build or acquire missing technical/service capabilities (hiring, training, subcontracting, partnering)
-   - **Documentation & Bid Prep**: Specific documents to prepare, past performance references to gather, forms to complete
-   - **Partnerships & Teaming**: If gaps are too large to close alone, identify specific types of teaming partners or subcontractors needed
-
-   Be decisive and actionable — use language like "You must...", "Obtain...", "Partner with...", "Hire...", "Register for..." rather than "Consider...", "You may want to...", "It might be helpful to...".
-
-CRITICAL: Action items must be about REAL-WORLD PREPARATION to win and execute the contract — NOT about updating their profile, capabilities list, or any software system. Never say "review and update your capabilities list", "update your profile", "update your certifications list", "update your service area list", or similar. Instead, focus on tangible actions like obtaining certifications, hiring staff, acquiring equipment, establishing local presence, gathering references, preparing bid documents, and partnering with subcontractors. The profile data you receive is just context about the company — do not reference it as something to be edited.
-
-4. **Execution Phases** – If you win, outline high-level phases: kickoff, key milestones, resource needs, and critical path items based on the RFP scope.
-
-5. **Risks & Considerations** – Identify gaps that are hard to close, capacity concerns, deadline pressure, or other factors you should weigh before deciding to bid. For each risk, suggest a concrete mitigation strategy.
-
-Use the user's profile extensively to make the gap analysis accurate. Be direct and practical. This is an internal planning tool, so be candid about gaps and effort. Use clear headings and bullet points where helpful. Aim for approximately 800–1200 words. Always address the reader as "you" and refer to their business as "your company". Never use "the company" or "the contractor" in your output. Use second person ("Your company...", "You...") or neutral ("Required...", "Gap:...").`;
-
-const REFINE_PROMPT = `You are an expert government contracting consultant. The user has received a draft Plan of Execution and has provided feedback. Your task is to produce an improved version that incorporates their feedback.
+const PROMPT = `You are an expert government contracting capture strategist creating an INTERNAL Bid/No-Bid Plan of Execution for a contractor considering pursuing an RFP. This is an internal decision & readiness brief — NOT a proposal to submit.
 
 You will be given:
-1) The RFP context and user profile
-2) The current draft plan
-3) The user's feedback
+1) Complete RFP information (title, agency, description, deliverables, deadlines, estimated value, location, NAICS codes, required licenses/certifications, set-asides, incumbent info)
+2) The contractor's verified company profile
+3) The deterministic match score breakdown and any hard-gate failures
 
-Incorporate the feedback thoughtfully. Preserve the overall structure and quality. Make targeted changes based on what the user asked for. If the feedback is vague, make reasonable improvements. Output the full revised plan. Always refer to the reader as "you" and their business as "your company"—never "the company" or "the contractor."`;
+Your task: Write a crisp, candid Bid/No-Bid Plan of Execution in Markdown with these exact sections:
+
+## 1. Bid / No-Bid Verdict
+Give a direct recommendation: **Strong Bid**, **Conditional Bid (Prime)**, **Consider Subcontracting / Teaming**, or **No-Bid** — with a 2–3 sentence rationale referencing eligibility, competitive posture (including incumbent risk if any), and deadline feasibility.
+
+## 2. What You Already Qualify For
+Bullet-point every requirement your company ALREADY satisfies based on your profile (capabilities, NAICS, licenses, certifications, service area, agency history). Be concrete and factual.
+
+## 3. What You Need to Qualify (Gaps & Action Items)
+Clearly separate requirements you do NOT currently meet. For EACH gap, list:
+- **Gap**: What the RFP requires that is missing or partial
+- **Action**: Decisive real-world action ("Obtain...", "Partner with a licensed...", "Verify with agency during Q&A...") — NEVER tell the user to "update your profile" or edit software fields
+- **Priority & Effort**: Critical / High / Medium + realistic timeline before deadline
+
+## 4. Compliance & Submission Checklist
+Bullet-point concrete bid-prep items: mandatory forms, bonding/insurance checks, Q&A deadline, pre-bid meeting/site visit if listed, past performance references, and pricing/estimating inputs.
+
+## 5. Execution Phases & Key Risks
+High-level post-award delivery phases (kickoff, mobilization, core deliverables, closeout) and top 2–3 operational/competitive risks with mitigations.
+
+Rules:
+- Always address the reader as "you" / "your company". Never say "the contractor" or "the company".
+- Be candid and practical — contractors value honesty about whether a bid is worth 8+ hours of prep time.
+- Aim for ~750–1100 words.`;
+
+const REFINE_PROMPT = `You are an expert government contracting consultant. The user has received a draft Bid/No-Bid Plan of Execution and provided feedback. Produce the complete revised Plan of Execution in Markdown incorporating their feedback. Always address the reader as "you" and "your company" — never "the company" or "the contractor".`;
 
 export async function POST(req: Request) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   try {
     const body = await req.json();
     const {
-      rfp,
-      profile,
+      rfpId,
+      rfp: providedRfp,
+      profile: providedProfile,
       currentPlan,
       feedback,
     }: {
-      rfp: Record<string, unknown>;
-      profile: Record<string, unknown> | null;
+      rfpId?: string;
+      rfp?: Record<string, unknown>;
+      profile?: Record<string, unknown> | null;
       currentPlan?: string;
       feedback?: string;
     } = body;
 
-    if (!rfp) {
+    const resolvedRfpId =
+      rfpId ?? (typeof providedRfp?.id === "string" ? providedRfp.id : undefined);
+
+    let rfpRow: typeof rfpCache.$inferSelect | null = null;
+    if (resolvedRfpId) {
+      const [row] = await db
+        .select()
+        .from(rfpCache)
+        .where(eq(rfpCache.id, resolvedRfpId))
+        .limit(1);
+      if (row) rfpRow = row;
+    }
+
+    const rfpContext: Record<string, unknown> | null =
+      providedRfp ?? (rfpRow as unknown as Record<string, unknown> | null);
+
+    if (!rfpContext) {
       return NextResponse.json(
-        { error: "rfp is required" },
-        { status: 400 }
+        { error: "rfp or valid rfpId is required" },
+        { status: 400 },
       );
     }
 
+    const fullProfile = await getFullProfile(auth.userId);
+    const profileContext =
+      providedProfile ?? (fullProfile as unknown as Record<string, unknown> | null);
+
+    const matchSummary =
+      fullProfile && rfpRow ? matchV2(fullProfile, rfpRow) : null;
+
     const trimmedFeedback = (feedback ?? "").trim();
-    const isRefinement = trimmedFeedback.length > 0;
+    const isRefinement = trimmedFeedback.length > 0 && Boolean(currentPlan);
 
-    let systemPrompt = PROMPT;
-    let userInput: string;
-
-    if (isRefinement && currentPlan) {
-      systemPrompt = REFINE_PROMPT;
-      userInput = `RFP context:
-${JSON.stringify(rfp, null, 2)}
-
-User Profile:
-${profile ? JSON.stringify(profile, null, 2) : "No profile"}
-
-Current draft plan:
----
-${currentPlan}
----
-
-User feedback:
-${trimmedFeedback}
-
-Produce the full revised plan:`;
-    } else {
-      userInput = `RFP (full context):
-${JSON.stringify(rfp, null, 2)}
-
-User Profile:
-${profile ? JSON.stringify(profile, null, 2) : "No user profile provided. Create a generic plan structure."}`;
-    }
+    const systemPrompt = isRefinement ? REFINE_PROMPT : PROMPT;
+    const userInput = isRefinement
+      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No profile"}\n\nCurrent draft plan:\n---\n${currentPlan}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised plan:`
+      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No user profile provided."}${
+          matchSummary
+            ? `\n\nDeterministic Match Breakdown:\n${JSON.stringify(
+                {
+                  score: matchSummary.score,
+                  winProbability: matchSummary.winProbability,
+                  tier: matchSummary.tier,
+                  primeEligible: matchSummary.primeEligible,
+                  subEligible: matchSummary.subEligible,
+                  subScore: matchSummary.subTrack.score,
+                  gateFailures: matchSummary.gateFailures,
+                  incumbent: matchSummary.incumbent,
+                  breakdown: matchSummary.breakdown,
+                },
+                null,
+                2,
+              )}`
+            : ""
+        }`;
 
     const result = await chatCompletion(
       [
-        { role: "system", content: systemPrompt },
+        { role: "system", content: `${systemPrompt}\n\n${promptFacts()}` },
         { role: "user", content: userInput },
       ],
-      { temperature: 0.3, maxTokens: 4096 }
+      { temperature: 0.3, maxTokens: 4096 },
     );
 
-    const plan =
-      result.content?.trim() ??
-      "Unable to generate plan of execution.";
-
-    const user = await getAuthenticatedUser(req);
-    if (user?.username) {
-      const rfpId = typeof rfp.id === "string" ? rfp.id : undefined;
-      void recordEvent(
-        user.username,
-        isRefinement ? "poe_regenerated" : "poe_generated",
-        rfpId ? { rfpId } : {}
+    const plan = result.content?.trim() ?? "";
+    if (!plan) {
+      return NextResponse.json(
+        { error: "Model returned an empty plan of execution. Your previous draft was preserved." },
+        { status: 502 },
       );
     }
 
-    return NextResponse.json({ plan });
+    let savedId: string | null = null;
+    let generatedAt: string | null = null;
+    if (resolvedRfpId) {
+      const saved = await saveGeneratedDocument(
+        auth.userId,
+        resolvedRfpId,
+        "plan_of_execution",
+        plan,
+      );
+      savedId = saved.id;
+      generatedAt = saved.generatedAt.toISOString();
+    }
+
+    void recordEvent(
+      auth.username,
+      isRefinement ? "poe_regenerated" : "poe_generated",
+      resolvedRfpId ? { rfpId: resolvedRfpId } : {},
+    );
+
+    return NextResponse.json({ plan, id: savedId, generatedAt });
   } catch (err) {
     console.error("[generate-plan-of-execution] Error:", err);
-    const user = await getAuthenticatedUser(req).catch(() => null);
-    recordError(user?.username ?? null, {
+    recordError(auth.username, {
       source: "api/generate-plan-of-execution",
       code: err instanceof Error ? err.name : "UNKNOWN",
       message: err instanceof Error ? err.message : String(err),
@@ -142,7 +176,7 @@ ${profile ? JSON.stringify(profile, null, 2) : "No user profile provided. Create
             ? err.message
             : "Failed to generate plan of execution",
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

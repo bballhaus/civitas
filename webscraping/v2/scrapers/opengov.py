@@ -42,14 +42,17 @@ is not currently wired up because the API is direct today.
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import logging
 import os
 import re
 import tempfile
+import time
 from typing import AsyncIterator, Optional
 
 import requests
 
+from webscraping.v2.config import MAX_PDF_BYTES
 from webscraping.v2.models import ContactInfo, RawScrapedEvent, SiteConfig
 from webscraping.v2.scrapers.base import BaseScraper
 
@@ -73,12 +76,52 @@ _DEFAULT_HEADERS = {
 
 
 # CA agencies on OpenGov Procurement. Slug = the URL segment after /portal/.
-# Add new entries as the discovery agent finds them.
+# Additional agencies are also loaded dynamically from S3 (scrapes/v2/registry/opengov.json).
 OPENGOV_AGENCIES: dict[str, dict] = {
     "opengov_pasadena": {
         "slug": "pasadena",
         "name": "City of Pasadena",
         "url": "https://procurement.opengov.com/portal/pasadena",
+    },
+    "opengov_acgov": {
+        "slug": "acgov",
+        "name": "County of Alameda, CA",
+        "url": "https://procurement.opengov.com/portal/acgov",
+    },
+    "opengov_saccounty": {
+        "slug": "saccounty",
+        "name": "County of Sacramento",
+        "url": "https://procurement.opengov.com/portal/saccounty",
+    },
+    "opengov_palo_alto_ca": {
+        "slug": "palo-alto-ca",
+        "name": "City of Palo Alto",
+        "url": "https://procurement.opengov.com/portal/palo-alto-ca",
+    },
+    "opengov_santa_monica_ca": {
+        "slug": "santa-monica-ca",
+        "name": "City of Santa Monica",
+        "url": "https://procurement.opengov.com/portal/santa-monica-ca",
+    },
+    "opengov_ocsan": {
+        "slug": "ocsan",
+        "name": "Orange County Sanitation District, CA",
+        "url": "https://procurement.opengov.com/portal/ocsan",
+    },
+    "opengov_fresno": {
+        "slug": "fresno",
+        "name": "City of Fresno",
+        "url": "https://procurement.opengov.com/portal/fresno",
+    },
+    "opengov_anaheim": {
+        "slug": "anaheim",
+        "name": "The City of Anaheim",
+        "url": "https://procurement.opengov.com/portal/anaheim",
+    },
+    "opengov_morenovalley": {
+        "slug": "morenovalley",
+        "name": "City of Moreno Valley",
+        "url": "https://procurement.opengov.com/portal/morenovalley",
     },
 }
 
@@ -86,6 +129,10 @@ OPENGOV_AGENCIES: dict[str, dict] = {
 # How many bid detail pages to fetch per Lambda invocation. Each detail
 # fetch may pull a dozen+ PDFs, so this is the cost-bottleneck knob.
 DEFAULT_BATCH_SIZE = 12
+
+# Full (unbatched) scrapes page through the listing at this size.
+LISTING_PAGE_SIZE = 50
+MAX_LISTING_PAGES = 40
 
 MAX_PDFS_PER_EVENT = 12  # Defensive cap on attachments.
 
@@ -113,6 +160,8 @@ class OpenGovScraper(BaseScraper):
         self._portal_url: str = cfg.get("url", site_config.url)
         self._status: str = cfg.get("status", DEFAULT_STATUS)
         self.batch_offset = batch_offset
+        # No batch size means a full scrape: page through the whole listing.
+        self._fetch_all = batch_size is None
         self.batch_size = batch_size or DEFAULT_BATCH_SIZE
         self.total_available: int = 0
 
@@ -137,7 +186,7 @@ class OpenGovScraper(BaseScraper):
             if not project_id:
                 continue
             try:
-                self.throttle()
+                await self.async_throttle()
                 detail = await asyncio.to_thread(self._fetch_detail, project_id)
             except Exception as e:
                 logger.warning(
@@ -169,6 +218,45 @@ class OpenGovScraper(BaseScraper):
     # API client
     # ------------------------------------------------------------------
 
+    def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        max_retries: int = 3,
+        **kwargs,
+    ) -> requests.Response:
+        """Issue an HTTP request with exponential backoff on transient failures."""
+        kwargs.setdefault("headers", _DEFAULT_HEADERS)
+        kwargs.setdefault("timeout", DEFAULT_TIMEOUT)
+        req_fn = getattr(requests, method.lower())
+        last_err: Optional[Exception] = None
+        for attempt in range(max_retries):
+            try:
+                resp = req_fn(url, **kwargs)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
+                    wait = 2 ** (attempt + 1)
+                    logger.warning(
+                        f"[{self.source_id}] HTTP {resp.status_code} for {url}; "
+                        f"retrying in {wait}s ({attempt + 1}/{max_retries})"
+                    )
+                    time.sleep(wait)
+                    continue
+                resp.raise_for_status()
+                return resp
+            except requests.exceptions.RequestException as e:
+                last_err = e
+                if attempt < max_retries - 1:
+                    wait = 2 ** (attempt + 1)
+                    logger.warning(
+                        f"[{self.source_id}] Request error for {url}: {e}; "
+                        f"retrying in {wait}s ({attempt + 1}/{max_retries})"
+                    )
+                    time.sleep(wait)
+                    continue
+                raise
+        raise RuntimeError(f"Request failed after {max_retries} attempts: {last_err}")
+
     def _list_projects(self) -> list[dict]:
         """POST the listing endpoint and return the slice we need.
 
@@ -180,6 +268,8 @@ class OpenGovScraper(BaseScraper):
         fetching the prefix and slicing.
         """
         body = {"status": self._status}
+        if self._fetch_all:
+            return self._open_rows(self._list_all_rows(body))
         if self.batch_size > 0 and self.batch_offset % self.batch_size == 0:
             body["page"] = self.batch_offset // self.batch_size + 1
             body["limit"] = self.batch_size
@@ -190,10 +280,7 @@ class OpenGovScraper(BaseScraper):
             slice_locally = True
 
         url = f"{OPENGOV_API_BASE}/government/{self._slug}/project/public"
-        resp = requests.post(
-            url, json=body, headers=_DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT
-        )
-        resp.raise_for_status()
+        resp = self._request_with_retry("POST", url, json=body)
         data = resp.json()
 
         self.total_available = int(data.get("count", 0))
@@ -208,15 +295,36 @@ class OpenGovScraper(BaseScraper):
         # of detail fetches every run. Live probe on 2026-05-14 against
         # Pasadena saw 2/5 returned rows in `review` state; filtering here
         # is cheaper than logging a warning per dropped row downstream.
-        rows = [r for r in rows if (r.get("status") or "").lower() == "open"]
+        return self._open_rows(rows)
+
+    @staticmethod
+    def _open_rows(rows: list[dict]) -> list[dict]:
+        return [r for r in rows if (r.get("status") or "").lower() == "open"]
+
+    def _list_all_rows(self, body: dict) -> list[dict]:
+        """Fetch listing pages until one has no open rows.
+
+        `count` covers every status (Pasadena reports 1,424 with 15 open), but
+        the API returns open projects first, so there's no need to walk years
+        of closed ones.
+        """
+        url = f"{OPENGOV_API_BASE}/government/{self._slug}/project/public"
+        rows: list[dict] = []
+        for page in range(1, MAX_LISTING_PAGES + 1):
+            resp = self._request_with_retry(
+                "POST", url, json={**body, "page": page, "limit": LISTING_PAGE_SIZE}
+            )
+            data = resp.json()
+            page_rows = data.get("rows") or []
+            self.total_available = int(data.get("count", 0))
+            rows.extend(page_rows)
+            if len(page_rows) < LISTING_PAGE_SIZE or not self._open_rows(page_rows):
+                break
         return rows
 
     def _fetch_detail(self, project_id: int) -> dict:
         url = f"{OPENGOV_API_BASE}/project/{project_id}"
-        resp = requests.get(
-            url, headers=_DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT
-        )
-        resp.raise_for_status()
+        resp = self._request_with_retry("GET", url)
         return resp.json()
 
     # ------------------------------------------------------------------
@@ -290,6 +398,7 @@ class OpenGovScraper(BaseScraper):
         """
         from webscraping.v2.pipeline.attachments_mirror import mirror_pdf
         from webscraping.v2.pipeline.enrich import (
+            _is_safe_url,
             classify_pdf,
             extract_text_from_pdf,
         )
@@ -324,14 +433,37 @@ class OpenGovScraper(BaseScraper):
             if classify_pdf(filename) == "skip":
                 continue
 
+            if not _is_safe_url(url):
+                logger.warning(f"  Blocked unsafe PDF URL for {filename}: {url}")
+                continue
+
             tmp_path: Optional[str] = None
             try:
                 resp = requests.get(
-                    url, headers=_DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT
+                    url, headers=_DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT, stream=True
                 )
                 if not resp.ok:
                     continue
-                body = resp.content
+                chunks: list[bytes] = []
+                total_bytes = 0
+                oversized = False
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_PDF_BYTES:
+                        logger.warning(
+                            f"  Skipping local extraction/mirror for oversized PDF "
+                            f"{filename} (>{MAX_PDF_BYTES} bytes); retaining source URL"
+                        )
+                        if url not in event.attachment_urls:
+                            event.attachment_urls.append(url)
+                        oversized = True
+                        break
+                    chunks.append(chunk)
+                if oversized:
+                    continue
+                body = b"".join(chunks)
                 if not body or len(body) < 100:
                     continue
                 with tempfile.NamedTemporaryFile(
@@ -422,15 +554,7 @@ def _strip_html(html: str) -> str:
     if not html:
         return ""
     text = _TAG_RE.sub(" ", html)
-    # Decode the handful of entities OpenGov actually emits.
-    text = (
-        text.replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", '"')
-            .replace("&#39;", "'")
-    )
+    text = html_lib.unescape(text).replace("\xa0", " ")
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 

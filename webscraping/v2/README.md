@@ -6,7 +6,7 @@ The v2 scraping system collects RFPs (Requests for Proposals) from California
 state, county, and municipal procurement portals. It runs on AWS Lambda
 (container image) and is triggered by EventBridge every 48 hours.
 
-Sources fall into four families:
+Sources fall into six families:
 
 - **Cal eProcure** — 1 state-level portal (~530 active events). Full pipeline:
   inline PDF download → text extraction → LLM enrichment.
@@ -15,8 +15,22 @@ Sources fall into four families:
   are gated per-agency by `vendor_registered` flag.
 - **BidSync / Periscope** — 15 CA agencies via one Advanced Search.
   Search-result metadata only.
-- **OpenGov Procurement** — Multi-tenant SaaS. Scraper exists; **currently
-  blocked by Cloudflare bot detection.** See "Known Limitations" below.
+- **OpenGov Procurement** — Multi-tenant SaaS. Scraped via the unauthenticated
+  direct JSON API (`https://api.procurement.opengov.com/api/v1`) with direct
+  PDF attachment download and S3 mirroring (9 code-level CA seeds + 100+
+  dynamic S3 registry agencies).
+- **Bonfire Procurement** — Multi-tenant SaaS (`*.bonfirehub.com`). Direct
+  unauthenticated JSON API covering 16 verified California airports, transit
+  agencies, water districts, counties, cities, and school/college districts
+  (LAWA/LAX, MTC, EMWD, ACWD, EGUSD, MST, AC Transit, Alameda County, Oakland,
+  Irvine, Solano County, Yolo County, OUSD, LACCD, Omnitrans, CalWater) plus
+  dynamic S3 registry (`registry/bonfire.json`) and zero-cost auto-onboarding.
+- **SAM.gov (Federal — California)** — Official GSA Opportunities Public API v2
+  (`https://api.sam.gov/opportunities/v2/search`, site `sam_gov_ca`), scoped to
+  active federal solicitations with Place of Performance in California
+  (`state=CA`). Provides native 6-digit NAICS codes, federal set-aside types,
+  primary contacts, attachment links, and optional award notices. Requires a
+  free `SAM_GOV_API_KEY` (env var or Secrets Manager `civitas/scraping/sam_gov`).
 
 Three agentic Lambda modes (`discover`, `onboard`, `monitor`) help expand
 coverage and surface health.
@@ -38,8 +52,8 @@ Lambda (civitas-rfp-scraper)  ──▶  {"mode": "all"}
     │                  staggered 90s; vendor_registered=True
     │                  unlocks the Documents tab download)
     │
-    └─▶ OpenGov        (per-portal chained batches of 6 events;
-                       blocked by Cloudflare today)
+    └─▶ OpenGov        (per-portal chained batches via direct JSON API;
+                       includes PDF download, mirroring, and LLM enrichment)
 
            Pipeline: scrape → enrich (PDF text → Anthropic) →
                      normalize → merge with prior → write S3 manifest
@@ -68,22 +82,35 @@ See [COVERAGE.md](COVERAGE.md) for the full field-by-field matrix. Quick read:
 | Cal eProcure | 1 | — | inline | — | active |
 | PlanetBids | 43 | shared cross-portal vendor login | gated; `vendor_registered=True` opens Documents tab (San Diego only today) | ✓ bidders / results / awards | active |
 | BidSync | 15 | none | n/a | — | active (metadata only) |
-| OpenGov | 1 in registry (Pasadena) | — | — | — | blocked by Cloudflare |
+| OpenGov | 9 code seeds + S3 dynamic registry | — | ✓ direct API + S3 mirror | — | active (direct JSON API) |
+| Bonfire | 16 verified CA portals + S3 dynamic registry | — | — (portal links) | — | active (direct JSON API) |
 | Agentic (LA, SF) | 2 | — | n/a | — | disabled in registry |
 
 ### LLM enrichment
 
-PDF text → structured metadata (NAICS codes, certifications, licenses,
-clearances, deliverables, evaluation criteria, incumbent vendor & contract
-end). Provider chosen by `LLM_PROVIDER` env var:
+PDF text (or substantive RFP descriptions ≥120 chars when no PDFs are available,
+such as PlanetBids/BidSync) → structured metadata (NAICS codes, certifications,
+licenses, clearances, deliverables, evaluation criteria, incumbent vendor &
+contract end). Provider chosen by `LLM_PROVIDER` env var with automatic
+key-aware fallback (`anthropic` → `openai` → `groq`):
 
 - `anthropic` (default) — Claude Haiku 4.5 with prompt caching on the
   ~1 KB extraction system prompt. After the first call, subsequent PDFs
   pay only for per-PDF user text. Strong structured output, low false-
   positive rate.
+- `openai` — `gpt-4o-mini` (configurable via `OPENAI_MODEL`) with JSON mode.
 - `groq` — `llama-3.1-8b-instant`. Fast and free tier, but produces
   noisier extractions (e.g., spurious license requirements). Kept as a
   fallback escape hatch.
+
+Security & hygiene controls in `pipeline/enrich.py` and `orchestrator/runner.py`:
+- SSRF guard blocks private/loopback/link-local hosts on PDF downloads.
+- Streaming 25 MB safety cap (`MAX_PDF_BYTES`) prevents OOM on huge plan sets.
+- `attachment_rollup.pdfsProcessed` stores filenames only (and `sanitize_event_rollup`
+  auto-cleans legacy bloated entries when manifests are loaded/merged).
+- `--skip-upload` sets `CIVITAS_SKIP_S3_MIRROR=1` and skips S3 health writes so
+  local test runs (`--site <id> --batch-size 3 --skip-upload --json-out out.json`)
+  never write to S3.
 
 `certifications_required` and `licenses_required` stay separate — certs
 cover status / preference programs (DBE, MBE, DIR registration,

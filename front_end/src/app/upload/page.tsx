@@ -97,7 +97,7 @@ export default function UploadPage() {
           const errorData = await response.json();
           // Include details if available
           if (errorData.details && Array.isArray(errorData.details)) {
-            const details = errorData.details.map((e: any) => 
+            const details = errorData.details.map((e: Record<string, unknown>) => 
               `${e.file || 'Unknown file'}: ${e.error || 'Unknown error'}`
             ).join('; ');
             errorMessage = errorData.error || errorMessage;

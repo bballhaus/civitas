@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { chatCompletionStream } from "@/lib/llm";
+import { promptFacts } from "@/lib/prompt-facts";
+import { getAuthenticatedUser } from "@/lib/auth";
 import { recordError } from "@/lib/event-log";
 
 // Streams a plain-text response so the detail page can render the summary
@@ -35,6 +37,11 @@ Rules:
 - Output exactly two paragraphs of plain text. No bullet points, no labels.`;
 
 export async function POST(req: Request) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   let body: {
     rfp?: Record<string, unknown>;
     profile?: Record<string, unknown> | null;
@@ -92,7 +99,7 @@ Negative reasons: ${
       try {
         for await (const chunk of chatCompletionStream(
           [
-            { role: "system", content: PROMPT },
+            { role: "system", content: `${PROMPT}\n\n${promptFacts()}` },
             { role: "user", content: input },
           ],
           {

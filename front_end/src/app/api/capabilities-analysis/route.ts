@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { chatCompletionStream } from "@/lib/llm";
+import { promptFacts } from "@/lib/prompt-facts";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { recordError } from "@/lib/event-log";
 
@@ -33,6 +34,11 @@ Format your response in markdown:
 - If the user's profile is missing, state that no profile is available and list what the RFP requires`;
 
 export async function POST(req: Request) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   try {
     const body = await req.json();
     const {
@@ -107,7 +113,7 @@ Produce the capabilities analysis:`;
         try {
           for await (const chunk of chatCompletionStream(
             [
-              { role: "system", content: PROMPT },
+              { role: "system", content: `${PROMPT}\n\n${promptFacts()}` },
               { role: "user", content: input },
             ],
             {

@@ -39,19 +39,77 @@ CA_COUNTIES = [
 ]
 
 CA_CITIES = [
-    "Sacramento", "Los Angeles", "San Francisco", "San Diego", "San Jose",
-    "Oakland", "Fresno", "Long Beach", "Bakersfield", "Anaheim",
-    "Santa Ana", "Riverside", "Stockton", "Irvine", "Chula Vista",
-    "Santa Rosa", "Modesto", "Visalia", "Elk Grove", "Roseville",
-    "Folsom", "Redding", "Yountville", "Benicia", "Porterville",
-    "Hollister", "Eureka", "Patton", "Coalinga", "Vacaville",
-    "Rancho Cordova", "West Sacramento",
+    # Bay Area / Silicon Valley
+    "San Francisco", "San Jose", "Oakland", "Fremont", "Santa Clara",
+    "Sunnyvale", "Mountain View", "Palo Alto", "Hayward", "Berkeley",
+    "Concord", "Vallejo", "Santa Rosa", "Fairfield", "Antioch", "Richmond",
+    "Daly City", "San Mateo", "Redwood City", "Livermore", "Pleasanton",
+    "Dublin", "Walnut Creek", "Milpitas", "Cupertino", "Menlo Park",
+    "South San Francisco", "San Bruno", "Burlingame", "Pacifica", "Pinole",
+    "San Rafael", "Novato", "Petaluma", "Napa", "American Canyon",
+    "Vacaville", "Benicia", "Suisun", "Gilroy", "Morgan Hill", "Los Gatos",
+    "Los Altos Hills", "Los Altos", "Campbell", "Scotts Valley",
+    # Sacramento & Northern California
+    "Sacramento", "Elk Grove", "Roseville", "Folsom", "Rancho Cordova",
+    "West Sacramento", "Davis", "Woodland", "Citrus Heights", "Redding",
+    "Chico", "Eureka", "Clearlake", "Lakeport", "Isleton", "Yountville",
+    # Central Valley & Sierra
+    "Fresno", "Bakersfield", "Stockton", "Modesto", "Visalia", "Clovis",
+    "Merced", "Turlock", "Tracy", "Manteca", "Lodi", "Hanford",
+    "Porterville", "Delano", "Chowchilla", "Coalinga", "Mammoth Lakes",
+    # Central Coast
+    "Santa Barbara", "Santa Maria", "San Luis Obispo", "Salinas",
+    "Monterey", "Santa Cruz", "Watsonville", "Hollister", "Lompoc",
+    "Goleta", "Paso Robles",
+    # Southern California
+    "Los Angeles", "San Diego", "Long Beach", "Anaheim", "Santa Ana",
+    "Riverside", "Irvine", "Chula Vista", "San Bernardino", "Fontana",
+    "Moreno Valley", "Glendale", "Huntington Beach", "Santa Clarita",
+    "Garden Grove", "Oceanside", "Rancho Cucamonga", "Ontario",
+    "Lancaster", "Palmdale", "Corona", "Oxnard", "Torrance", "Pasadena",
+    "Escondido", "Orange", "Fullerton", "Thousand Oaks", "Simi Valley",
+    "Victorville", "Costa Mesa", "Downey", "Inglewood", "Burbank",
+    "Pomona", "Norwalk", "Carson", "El Cajon", "Carlsbad", "Temecula",
+    "Murrieta", "Ventura", "Santa Monica", "Redondo Beach",
+    "Manhattan Beach", "Culver City", "Beverly Hills", "Calabasas",
+    "Bell", "San Marino", "South Pasadena", "Maywood", "Santa Fe Springs",
+    "Tustin", "Lake Forest", "La Palma", "Newport Beach", "Palm Springs",
+    "Palm Desert", "Banning", "Beaumont", "Jurupa Valley", "Rialto",
+    "Patton", "La Mesa", "San Marcos", "National City", "Vista",
 ]
 
 _SKIP_LOCATION_WORDS = {
     "state", "university", "department", "office", "service",
-    "services", "business", "agency",
+    "services", "business", "agency", "california", "county", "city",
 }
+
+
+def _extract_location_from_agency(agency: str) -> Optional[str]:
+    """Infer California city or county directly from the issuing agency name."""
+    if not agency:
+        return None
+    # "County of Orange", "County of Santa Clara", etc.
+    m = re.search(r"\bCounty\s+of\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b", agency)
+    if m:
+        candidate = m.group(1).strip()
+        for county in CA_COUNTIES:
+            if county.lower() == candidate.lower():
+                return f"{county} County, CA"
+    # "Orange County", "Contra Costa County", etc.
+    for county in sorted(CA_COUNTIES, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(county)}\s+County\b", agency, re.IGNORECASE):
+            return f"{county} County, CA"
+    # "City of Palo Alto", "Town of Los Gatos", etc.
+    m = re.search(r"\b(?:City|Town)\s+of\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b", agency)
+    if m:
+        city = m.group(1).strip()
+        if city.lower() not in _SKIP_LOCATION_WORDS and 1 < len(city) < 40:
+            return f"{city}, CA"
+    # Known CA city embedded in agency name (e.g. "San Francisco Airport")
+    for city in sorted(CA_CITIES, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(city)}\b", agency, re.IGNORECASE):
+            return f"{city}, CA"
+    return None
 
 
 def extract_location(title: str, description: str, agency: str) -> str:
@@ -81,16 +139,21 @@ def extract_location(title: str, description: str, agency: str) -> str:
         if city.lower() not in _SKIP_LOCATION_WORDS and 1 < len(city) < 40:
             return f"{city}, CA"
 
-    # County names
-    for county in CA_COUNTIES:
+    # County names in title/description (longest first so "Santa Clara" beats "Clara")
+    for county in sorted(CA_COUNTIES, key=len, reverse=True):
         if f"{county} County" in text:
             return f"{county} County, CA"
 
-    # City names
-    for city in CA_CITIES:
+    # City names in title/description (longest first so "South San Francisco" beats "San Francisco")
+    for city in sorted(CA_CITIES, key=len, reverse=True):
         pattern = rf"\b{re.escape(city)}\b"
         if re.search(pattern, text, re.IGNORECASE):
             return f"{city}, CA"
+
+    # Fallback: issuing agency name (e.g. "City of Palo Alto", "County of Orange")
+    agency_loc = _extract_location_from_agency(agency)
+    if agency_loc:
+        return agency_loc
 
     return "California"
 
@@ -197,9 +260,53 @@ def infer_industry(agency: str, title: str = "", description: str = "") -> str:
 # Estimated value extraction
 # ---------------------------------------------------------------------------
 
+_VALUE_RE = re.compile(
+    r"\$\d[\d,]*(?:\.\d+)?\s*(?:(?:million|thousand|billion)\b|[KkMmBb]\b)?"
+    r"(?:\s*[-\u2013]\s*\$?\d[\d,]*(?:\.\d+)?\s*(?:(?:million|thousand|billion)\b|[KkMmBb]\b)?)?",
+    re.IGNORECASE,
+)
+
+
+def _approx_dollars(token: str) -> float:
+    """Rough numeric lower bound for filtering out tiny document-fee amounts.
+
+    Handles shared trailing units on ranges such as "$1-2 million" or "$1-$2M"
+    where the unit suffix only appears on the upper bound.
+    """
+    parts = re.findall(
+        r"(\d[\d,]*(?:\.\d+)?)\s*(million|thousand|billion|[kmb]\b)?",
+        token,
+        re.IGNORECASE,
+    )
+    if not parts:
+        return 0.0
+    first_num_str, first_suffix = parts[0]
+    val = float(first_num_str.replace(",", ""))
+    suffix = first_suffix.lower()
+    if not suffix and len(parts) > 1:
+        second_val = float(parts[-1][0].replace(",", ""))
+        # Only inherit trailing unit when lower <= upper (e.g. "$1-2 million");
+        # mixed-unit fee ranges like "$50-$1K" have 50 > 1 and must not become $50K.
+        if val <= second_val:
+            suffix = parts[-1][1].lower()
+    if suffix in ("m", "million"):
+        val *= 1_000_000
+    elif suffix in ("k", "thousand"):
+        val *= 1_000
+    elif suffix in ("b", "billion"):
+        val *= 1_000_000_000
+    return val
+
+
 def extract_estimated_value(description: str) -> str:
-    m = re.search(r"\$[\d,]+(?:K|M)?(?:\s*[-\u2013]\s*\$?[\d,]+(?:K|M)?)?", description)
-    return m.group(0) if m else "TBD"
+    if not description:
+        return "TBD"
+    for m in _VALUE_RE.finditer(description):
+        raw = m.group(0).strip()
+        # Ignore tiny fee/deposit amounts like "$25" or "$50"
+        if _approx_dollars(raw) >= 1000:
+            return raw
+    return "TBD"
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +372,19 @@ def normalize_event(
             )
         )
 
+    # Merge authoritative source-provided NAICS / set-asides (e.g. SAM.gov) with LLM extraction
+    naics_codes: list[str] = []
+    for code in (raw.raw_metadata.get("naics_codes") or []) + (extraction.naics_codes if extraction else []):
+        c = str(code).strip()
+        if c and c not in naics_codes:
+            naics_codes.append(c)
+
+    set_aside_types: list[str] = []
+    for sa in (raw.raw_metadata.get("set_aside_types") or []) + (extraction.set_aside_types if extraction else []):
+        s = str(sa).strip()
+        if s and s not in set_aside_types:
+            set_aside_types.append(s)
+
     return EnrichedEvent(
         id=make_event_id(raw.source_id, raw.source_event_id),
         source_id=raw.source_id,
@@ -278,7 +398,7 @@ def normalize_event(
         estimated_value=estimated_value,
         industry=industry,
         procurement_type=raw.procurement_type,
-        naics_codes=extraction.naics_codes if extraction else [],
+        naics_codes=naics_codes,
         capabilities=capabilities,
         certifications=extraction.certifications_required if extraction else [],
         licenses_required=extraction.licenses_required if extraction else [],
@@ -288,7 +408,7 @@ def normalize_event(
         attachment_urls=raw.attachment_urls,
         mirrored_attachments=mirrored,
         clearances_required=extraction.clearances_required if extraction else [],
-        set_aside_types=extraction.set_aside_types if extraction else [],
+        set_aside_types=set_aside_types,
         deliverables=extraction.deliverables if extraction else [],
         contract_duration=extraction.contract_duration if extraction else None,
         evaluation_criteria=extraction.evaluation_criteria if extraction else [],

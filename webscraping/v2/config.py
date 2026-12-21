@@ -79,6 +79,30 @@ ANTHROPIC_MODEL = os.environ.get(
     "ANTHROPIC_MODEL", "claude-haiku-4-5-20251001"
 )
 
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+
+# SAM.gov Opportunities Public API v2 (free key from sam.gov Account Details)
+SAM_GOV_API_KEY = os.environ.get("SAM_GOV_API_KEY", "")
+SAM_GOV_SECRET_NAME = "civitas/scraping/sam_gov"
+
+
+def resolve_sam_gov_api_key() -> str:
+    """Resolve SAM.gov API key: env var first, then AWS Secrets Manager."""
+    key = os.environ.get("SAM_GOV_API_KEY", "") or SAM_GOV_API_KEY
+    if key:
+        return key.strip()
+    try:
+        secret = get_secret(SAM_GOV_SECRET_NAME)
+    except Exception:
+        return ""
+    return (
+        (secret or {}).get("api_key", "")
+        or (secret or {}).get("apiKey", "")
+        or (secret or {}).get("SAM_GOV_API_KEY", "")
+        or ""
+    ).strip()
+
 # ScrapingBee — managed-scraping API used to bypass Cloudflare on
 # protected portals (OpenGov today, possibly more later). Only sites
 # that explicitly opt in via `requires_proxy=True` route through it,
@@ -150,5 +174,6 @@ def fetch_via_scrapingbee(
 # Scraping defaults
 DEFAULT_REQUEST_INTERVAL_MS = 3000
 MAX_TEXT_CHARS = 15_000
+MAX_PDF_BYTES = 25 * 1024 * 1024  # 25 MB safety cap per downloaded PDF
 # Inter-call sleep — only enforced for Groq's free-tier rate limits.
 GROQ_SLEEP_SECONDS = 2

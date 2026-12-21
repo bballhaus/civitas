@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { logout } from "@/lib/api";
 
@@ -33,6 +33,15 @@ const NAV_LINKS = [
     ),
   },
   {
+    label: "Contracts",
+    href: "/contracts",
+    icon: (
+      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+      </svg>
+    ),
+  },
+  {
     label: "Profile",
     href: "/profile/v2",
     icon: (
@@ -43,9 +52,59 @@ const NAV_LINKS = [
   },
 ] as const;
 
+let memoryTheme: boolean | null = null;
+
+function subscribeTheme(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = () => {
+    memoryTheme = null;
+    onStoreChange();
+  };
+  const onLocalChange = () => onStoreChange();
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("civitas-theme-change", onLocalChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("civitas-theme-change", onLocalChange);
+  };
+}
+
+function getThemeSnapshot(): boolean {
+  if (memoryTheme !== null) return memoryTheme;
+  try {
+    return localStorage.getItem("civitas-theme") === "dark";
+  } catch {
+    return false;
+  }
+}
+
+function getServerThemeSnapshot(): boolean {
+  return false;
+}
+
 export function AppHeader() {
   const router = useRouter();
   const pathname = usePathname();
+  const dark = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  );
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+
+  const toggleTheme = () => {
+    const next = !dark;
+    memoryTheme = next;
+    try {
+      localStorage.setItem("civitas-theme", next ? "dark" : "light");
+    } catch {
+      // Ignore storage access errors; memoryTheme preserves toggle state for this session
+    }
+    window.dispatchEvent(new Event("civitas-theme-change"));
+  };
 
   const handleNavClick = (e: React.MouseEvent, href: string) => {
     e.preventDefault();
@@ -94,6 +153,24 @@ export function AppHeader() {
           })}
 
           <div className="w-px h-5 sm:h-6 bg-slate-200 mx-1 sm:mx-2 shrink-0" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+            className="flex items-center justify-center p-2 text-sm font-semibold text-slate-500 hover:text-slate-900 rounded-lg border border-slate-200 hover:bg-slate-50 transition-all duration-150 shrink-0"
+          >
+            {dark ? (
+              <svg className="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+              </svg>
+            ) : (
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+              </svg>
+            )}
+          </button>
 
           <button
             type="button"

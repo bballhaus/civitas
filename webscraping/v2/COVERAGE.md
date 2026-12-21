@@ -17,13 +17,18 @@ rich `prospective_bidders` / `bid_results` instead.
 | **Cal eProcure** | 1 (state-level, ~530 events) | None needed | Inline download via `page.context.request.get` (replaces the broken click-based flow) | — | **Active.** Full scrape ~5 h. |
 | **PlanetBids** | 43 portals (Pasadena removed; migrated to OpenGov) | Shared cross-portal vendor login (Secrets Manager) | Gated; `vendor_registered=True` flag opens the Documents tab download path. **Currently broken** — see notes below. | ✓ Prospective Bidders / Bid Results / Awards | **Active.** `--include-awarded` adds historical archive. |
 | **BidSync / Periscope** | 15 agencies (1 Advanced Search) | None | Detail pages require login (not scraped) | — | Active; search-result metadata only. |
-| **OpenGov Procurement** | 1 in registry (Pasadena); discovery agent enumerates more | None expected for read-only public bids | ✓ Direct download from `attachment.url` returned by the detail API | — | **Active.** Direct JSON API at `api.procurement.opengov.com` (no Cloudflare on that host). Two-step scrape: `POST /api/v1/government/{slug}/project/public` for the listing, then `GET /api/v1/project/{id}` per row for full description + attachments + contact. ScrapingBee not in path. |
+| **OpenGov Procurement** | 9 code seeds + S3 dynamic registry (110+ CA agencies) | None expected for read-only public bids | ✓ Direct download from `attachment.url` returned by the detail API | — | **Active.** Direct JSON API at `api.procurement.opengov.com` (no Cloudflare on that host). Two-step scrape: `POST /api/v1/government/{slug}/project/public` for the listing, then `GET /api/v1/project/{id}` per row for full description + attachments + contact. ScrapingBee not in path. |
+| **Bonfire Procurement** | 16 verified CA portals (LAWA, MTC, EMWD, ACWD, EGUSD, MST, AC Transit, Alameda/Solano/Yolo Counties, Oakland, Irvine, OUSD, LACCD, Omnitrans, CalWater) + S3 dynamic registry | None needed | Public opportunity URLs (`*.bonfirehub.com/opportunities/{id}`) | — | **Active.** Direct unauthenticated JSON API (`PublicPortal/getOpenPublicOpportunitiesSectionData` + optional `getPastPublicOpportunitiesSectionData`) with department resolution and description-only LLM enrichment. |
+| **SAM.gov (Federal — CA)** | 1 (`sam_gov_ca`, Place of Performance = California) | Free `SAM_GOV_API_KEY` (env var or Secrets Manager `civitas/scraping/sam_gov`) | ✓ `resourceLinks` attachment URLs | ✓ Native `award` object when `--include-awarded` is used | **Active (requires key).** Official GSA Opportunities Public API v2 (`api.sam.gov/opportunities/v2/search`) with native 6-digit NAICS, federal set-aside types, primary contacts, and CA Place of Performance. |
 | **Agentic (LA City, SF City)** | 2 | n/a | n/a | n/a | **Disabled in registry.** LA fails DNS resolution on Lambda; SF URL is 404. |
 
 LLM enrichment provider: Claude Haiku 4.5 (default) with prompt
-caching on the system prompt. Groq llama-3.1-8b kept as a fallback via
-`LLM_PROVIDER=groq`. `certifications_required` stays distinct from
-`licenses_required` — see README for the rule.
+caching on the system prompt, with automatic key-aware fallback to
+OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) and Groq
+(`llama-3.1-8b-instant`, `LLM_PROVIDER=groq`). Events without PDFs but
+with substantive descriptions (≥120 chars, e.g. PlanetBids) now run
+through description-only LLM enrichment. `certifications_required` stays
+distinct from `licenses_required` — see README for the rule.
 
 ## Field population matrix
 
@@ -54,17 +59,17 @@ fields populate; the few exceptions are noted inline.
 | `attachment_urls` | ✓ (signed URLs) | ◐ (gated; `vendor_registered=True` opens Documents tab) | ✗ | ✓ (public S3 URLs from API) | n/a |
 | **Inferred (regex/text)** | | | | | |
 | `industry`, `capabilities`, `location`, `estimated_value` | ✓ | ✓ (from title+desc) | ◐ (title only) | ✓ (from title+summary) | n/a |
-| **LLM-extracted from PDFs** | | | | | |
-| `naics_codes` | ✓ | ✗ (Documents tab broken) | ✗ | ✓ | n/a |
-| `certifications` (RFP-required) | ✓ | ✗ | ✗ | ✓ | n/a |
-| `licenses_required` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `clearances_required` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `set_aside_types` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `deliverables` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `evaluation_criteria` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `contract_duration` | ✓ | ✗ | ✗ | ✓ | n/a |
-| `attachment_rollup` (PDF text snippet) | ✓ | ✗ | ✗ | ✓ | n/a |
-| `incumbent_vendor` / `incumbent_contract_end` | ✓ | ✗ | ✗ | ✓ | n/a |
+| **LLM-extracted (PDFs or ≥120-char description)** | | | | | |
+| `naics_codes` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `certifications` (RFP-required) | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `licenses_required` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `clearances_required` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `set_aside_types` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `deliverables` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `evaluation_criteria` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `contract_duration` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
+| `attachment_rollup` (text snippet) | ✓ | ◐ (description rollup) | ✗ | ✓ | n/a |
+| `incumbent_vendor` / `incumbent_contract_end` | ✓ | ◐ (from description) | ✗ | ✓ | n/a |
 | **Market intel (PlanetBids tabs)** | | | | | |
 | `prospective_bidders[]` | ✗ | ✓ | ✗ | ✗ | n/a |
 | `bid_results[]` (closed bids) | ✗ | ✓ | ✗ | ✗ | n/a |

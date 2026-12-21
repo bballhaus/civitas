@@ -165,7 +165,7 @@ export async function putObjectJSONIfMatch(
     if (etag) {
       (params as Record<string, string>).IfMatch = etag;
     }
-    await getS3Client().send(new PutObjectCommand(params as any));
+    await getS3Client().send(new PutObjectCommand(params as unknown as ConstructorParameters<typeof PutObjectCommand>[0]));
     return true;
   } catch (err: unknown) {
     if (err instanceof Error && (err.name === "PreconditionFailed" || err.name === "412")) {

@@ -23,6 +23,7 @@
 //      claim that justifies the score (spec § 9.10).
 
 import type { FullProfile } from "@/db/queries/profile";
+import { matchWorkAreas } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
 import {
   lookupNaicsSimilarity,
@@ -230,13 +231,12 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   }
 
   // Hard work area — profile asserts "won't travel outside these" via the
-  // is_hard flag; if it's set on any row, the RFP location must intersect
-  // at least one of those rows.
+  // is_hard flag; if it's set on any row, the RFP location must match at least
+  // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
   const hardAreas = profile.workAreas.filter((w) => w.isHard);
   if (hardAreas.length > 0 && rfp.location) {
-    const loc = rfp.location.toLowerCase();
-    const ok = hardAreas.some((a) => loc.includes(a.name.toLowerCase()));
-    if (!ok) {
+    const geo = matchWorkAreas(rfp.location, hardAreas);
+    if (!geo.matched) {
       failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
     }
   }
@@ -413,7 +413,9 @@ function scoreCapability(
   // Build the citation. Prefer the primary match since it dominates the
   // score; fall back to secondary if primary returned nothing.
   const primaryTitle = NAICS_MAP[rfpPrimary] ?? rfpPrimary;
-  const detail = bestPrimary.sim > 0
+  const detail = bestPrimary.vendor === rfpPrimary
+    ? `You work in the RFP's primary industry, ${primaryTitle} (NAICS ${rfpPrimary}).`
+    : bestPrimary.sim > 0
     ? `Your NAICS ${bestPrimary.vendor} (${NAICS_MAP[bestPrimary.vendor] ?? bestPrimary.vendor}) substitutes for required ${rfpPrimary} (${primaryTitle}) at ${(bestPrimary.sim * 100).toFixed(0)}%${bestPrimary.rationale ? ` — ${bestPrimary.rationale}` : ""}.`
     : bestSecondary.sim > 0
       ? `Partial fit via secondary NAICS — your ${bestSecondary.vendor} substitutes for the RFP's ${bestSecondary.rfp} at ${(bestSecondary.sim * 100).toFixed(0)}%.`
@@ -625,26 +627,26 @@ function scoreLocation(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
   if (profile.workAreas.length === 0) {
     return neutral("Location", "No work areas defined on profile.");
   }
-  const loc = rfp.location.toLowerCase();
-  const exact = profile.workAreas.find((a) => loc.includes(a.name.toLowerCase()));
-  if (exact) {
+  const geo = matchWorkAreas(rfp.location, profile.workAreas);
+  if (geo.matched && geo.matchedArea) {
+    const status: CategoryStatus =
+      geo.score >= 0.85 ? "strong" : geo.score >= 0.6 ? "partial" : "weak";
     return {
       category: "Location",
-      status: "strong",
-      score: 1.0,
+      status,
+      score: geo.score,
       weight: WEIGHTS.location,
-      detail: `${rfp.location} is in your work areas (${exact.name}).`,
-      profileClaim: `${exact.name} (${exact.kind})`,
+      detail: geo.detail,
+      profileClaim: `${geo.matchedArea.name} (${geo.matchedArea.kind})`,
     };
   }
-  // Loose CA fallback — both sides mention CA somewhere.
-  if (loc.includes("california") || loc.includes(", ca")) {
-    const hasCa = profile.workAreas.some(
-      (a) => a.name.toUpperCase() === "CA" || a.name.toLowerCase().includes("california"),
-    );
-    if (hasCa) return weak("Location", "Both in California.");
-  }
-  return { category: "Location", status: "missing", score: 0, weight: WEIGHTS.location, detail: `${rfp.location} not in any of your work areas.` };
+  return {
+    category: "Location",
+    status: "missing",
+    score: 0,
+    weight: WEIGHTS.location,
+    detail: geo.detail,
+  };
 }
 
 // scoreNaicsOverlap (origin/main 4fe4941) was deleted as part of the
