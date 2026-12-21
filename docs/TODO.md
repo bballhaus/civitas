@@ -11,11 +11,13 @@ Cross-references to active retirements / deferrals live in
 
 ## Matching quality (priority 1)
 
-- [ ] **Match impression + outcome logging** —
+- [x] **Match impression + outcome logging** —
       [Matching-Finetuning § 3](Matching-Finetuning.md#3-data-model)
-      `match_impressions` / `match_outcomes` tables, plus the
-      exploration-slot wiring. Not started; required before any
-      weight-learning.
+      `match_impressions` / `match_outcomes` tables.
+- [ ] **Exploration slot** —
+      [Matching-Finetuning § 5.3](Matching-Finetuning.md#53-feedback-loop-collapse)
+      show a small share of randomly ranked matches so training data
+      isn't limited to what the matcher already favors.
 - [ ] **Background match scoring for new RFPs** — `rfp_cache` rows
       added by a scrape are scored on first user demand and a
       fire-and-forget background populate via

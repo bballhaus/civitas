@@ -24,6 +24,7 @@ import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/AppHeader";
 import { MeshBackground } from "@/components/MeshBackground";
 import { trackEvent } from "@/lib/event-tracker";
+import { endImpressionSession, observeImpression } from "@/lib/impression-tracker";
 import {
   FilterPanel,
   applyFilters,
@@ -265,6 +266,10 @@ function MatchesPageInner() {
     return () => clearTimeout(handle);
   }, [filtered]);
 
+  // Learning-log impressions are observed per card (see MatchCard). Ending the
+  // session on unmount flushes the queue and lets a revisit log again.
+  useEffect(() => endImpressionSession, []);
+
   if (loading) {
     return <MatchesLoading />;
   }
@@ -370,8 +375,16 @@ function MatchCard({ m, position }: { m: MatchListItem; position: number }) {
   const tier = TIER_STYLES[m.tier];
   const coverage = COVERAGE_LABEL[m.dataQuality.coverage];
 
+  const cardRef = useRef<HTMLAnchorElement>(null);
+  const { rfpId, score } = m;
+  useEffect(() => {
+    if (!cardRef.current) return;
+    return observeImpression(cardRef.current, { rfpId, score, position: position + 1 });
+  }, [rfpId, score, position]);
+
   return (
     <Link
+      ref={cardRef}
       href={`/matches/${encodeURIComponent(m.rfpId)}`}
       onClick={() =>
         trackEvent("rfp_viewed", {

@@ -1,0 +1,173 @@
+// Append-only log of what we showed users and what they did about it, used to
+// learn matcher weights later (docs/Matching-Finetuning.md § 3).
+//
+// Never throws: a logging failure (including the tables not being migrated
+// yet) must not affect the user's request.
+
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { db } from "@/db/client";
+import { matchImpressions, matchOutcomes, matchState, rfpCache } from "@/db/schema";
+import type { PipelineStatus } from "@/db/queries/match-state";
+import { getFullProfile } from "@/db/queries/profile";
+import { matchV2, type MatchResult } from "@/lib/matching-v2";
+import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
+
+export type ImpressionSurface = "matches" | "detail";
+
+export interface ShownItem {
+  rfpId: string;
+  score: number;
+  position: number | null;
+}
+
+export type MatchOutcome =
+  | "saved"
+  | "in_progress"
+  | "applied"
+  | "won"
+  | "lost"
+  | "no_bid"
+  | "status_cleared"
+  | "thumbs_up"
+  | "thumbs_down"
+  | "feedback_removed";
+
+export function outcomeForStatus(status: PipelineStatus | null): MatchOutcome {
+  if (status === null) return "status_cleared";
+  return status === "bid_submitted" ? "applied" : status;
+}
+
+const MAX_RFP_ID_LEN = 200;
+
+/** Validate the client payload. Returns null if the envelope is malformed. */
+export function parseImpressionBody(
+  body: unknown,
+  maxItems: number,
+): { surface: ImpressionSurface; items: ShownItem[] } | null {
+  if (!body || typeof body !== "object") return null;
+  const { surface, items } = body as { surface?: unknown; items?: unknown };
+  if (surface !== "matches" && surface !== "detail") return null;
+  if (!Array.isArray(items) || items.length > maxItems) return null;
+
+  const out = new Map<string, ShownItem>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const { rfpId, score, position } = raw as Record<string, unknown>;
+    if (typeof rfpId !== "string" || !rfpId || rfpId.length > MAX_RFP_ID_LEN) continue;
+    if (typeof score !== "number" || !Number.isFinite(score)) continue;
+    if (surface === "matches") {
+      if (!Number.isInteger(position) || (position as number) < 1 || (position as number) > 100_000) continue;
+      out.set(rfpId, { rfpId, score, position: position as number });
+    } else {
+      out.set(rfpId, { rfpId, score, position: null });
+    }
+  }
+  return { surface, items: [...out.values()] };
+}
+
+/** Flatten a MatchResult into the feature columns of match_impressions. */
+export function impressionFeatures(m: MatchResult) {
+  const score = (category: string) =>
+    m.breakdown.find((b) => b.category.toLowerCase() === category)?.score ?? null;
+  return {
+    scoreTotal: m.score,
+    tier: m.tier,
+    scoreCapability: score("capability"),
+    scoreSpecialty: score("specialty"),
+    scoreScope: score("scope"),
+    scoreComplexity: score("complexity"),
+    scoreAgency: score("agency"),
+    scoreLocation: score("location"),
+    scoreDuration: score("duration"),
+    softBonus: m.softBonus ?? 0,
+    gatesPassed: m.primeEligible,
+    subScore: m.subTrack.score,
+    dataQuality: m.dataQuality.coverage,
+  };
+}
+
+/**
+ * Log the RFPs a user was just shown. Category scores come from the server,
+ * not the client. Returns the number of rows written.
+ *
+ * A row is skipped when the score the user saw differs from the one we'd log
+ * (a rescore landed in between): wrong features are worse than a missing row.
+ */
+export async function logMatchImpressions(
+  userId: string,
+  surface: ImpressionSurface,
+  items: ShownItem[],
+): Promise<number> {
+  if (items.length === 0) return 0;
+  try {
+    const rows = await db
+      .select({ rfp: rfpCache, matchData: matchState.matchData })
+      .from(rfpCache)
+      .leftJoin(matchState, and(eq(matchState.rfpId, rfpCache.id), eq(matchState.userId, userId)))
+      .where(and(inArray(rfpCache.id, items.map((i) => i.rfpId)), visibleRfpSourceClause()));
+
+    // Results that aren't cached yet, or were cached before versions were
+    // stamped, are scored live with the current matcher.
+    const cached = (r: (typeof rows)[number]) => {
+      const m = r.matchData as MatchResult | null;
+      return m?.weightsVersion && m.modelVersion ? m : null;
+    };
+    const profile = rows.some((r) => !cached(r)) ? await getFullProfile(userId) : null;
+
+    const shown = new Map(items.map((i) => [i.rfpId, i]));
+    const values = rows.flatMap((r) => {
+      const item = shown.get(r.rfp.id);
+      const m = cached(r) ?? (profile ? matchV2(profile, r.rfp) : null);
+      if (!item || !m?.weightsVersion || !m.modelVersion || m.score !== item.score) return [];
+      return [
+        {
+          userId,
+          rfpId: r.rfp.id,
+          rfpSource: r.rfp.sourceId,
+          rfpDeadline: r.rfp.deadline,
+          surface,
+          position: item.position,
+          weightsVersion: m.weightsVersion,
+          modelVersion: m.modelVersion,
+          ...impressionFeatures(m),
+        },
+      ];
+    });
+    if (values.length > 0) await db.insert(matchImpressions).values(values);
+    return values.length;
+  } catch (err) {
+    console.error("[match-learning-log] impression write failed:", err);
+    return 0;
+  }
+}
+
+/**
+ * Log a user action. Linked to the latest list impression of the RFP (which
+ * has a position), else the latest detail-page one, else unlinked.
+ */
+export async function logMatchOutcome(o: {
+  userId: string;
+  rfpId: string;
+  outcome: MatchOutcome;
+  outcomeAt: Date;
+  reason?: string;
+}): Promise<void> {
+  try {
+    const [impression] = await db
+      .select({ id: matchImpressions.id })
+      .from(matchImpressions)
+      .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
+      .orderBy(sql`${matchImpressions.surface} = 'matches' DESC`, desc(matchImpressions.shownAt))
+      .limit(1);
+    await db.insert(matchOutcomes).values({
+      impressionId: impression?.id ?? null,
+      userId: o.userId,
+      rfpId: o.rfpId,
+      outcome: o.outcome,
+      outcomeAt: o.outcomeAt,
+      reason: o.reason || null,
+    });
+  } catch (err) {
+    console.error("[match-learning-log] outcome write failed:", err);
+  }
+}

@@ -7,7 +7,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matchV2 } from "../matching-v2";
+import { matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { impressionFeatures, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
 
@@ -336,4 +337,79 @@ test("Capability citation includes RFP phrase and matched profile NAICS", () => 
   assert.ok(cap.profileClaim, "capability citation missing profile claim");
   assert.equal(cap.profileClaim, "237310");
   assert.ok(cap.rfpPhrase && cap.rfpPhrase.includes("237310"), "capability citation missing RFP phrase");
+});
+
+// ---------------------------------------------------------------------------
+// Learning log (docs/Matching-Finetuning.md § 3)
+// ---------------------------------------------------------------------------
+
+test("weights version is bumped whenever the weights change", () => {
+  // If this fails, you changed WEIGHTS: bump WEIGHTS_VERSION, then update both here.
+  assert.deepEqual(
+    { version: WEIGHTS_VERSION, weights: WEIGHTS },
+    {
+      version: "hand-tuned-1",
+      weights: {
+        capability: 0.4,
+        specialty: 0.1,
+        scope: 0.15,
+        complexity: 0.1,
+        agency: 0.1,
+        location: 0.1,
+        duration: 0.05,
+      },
+    },
+  );
+});
+
+test("impression features and weights reproduce the displayed score", () => {
+  const m = matchV2(makeProfile({ naicsCodes: ["237310"] }), makeRfp());
+  assert.equal(m.primeEligible, true);
+  const f = impressionFeatures(m);
+  const byCategory: Record<string, number | null> = {
+    capability: f.scoreCapability,
+    specialty: f.scoreSpecialty,
+    scope: f.scoreScope,
+    complexity: f.scoreComplexity,
+    agency: f.scoreAgency,
+    location: f.scoreLocation,
+    duration: f.scoreDuration,
+  };
+  let sum = 0;
+  let total = 0;
+  for (const [category, score] of Object.entries(byCategory)) {
+    if (score == null) continue;
+    sum += score * WEIGHTS[category];
+    total += WEIGHTS[category];
+  }
+  assert.ok(total > 0);
+  assert.equal(Math.round(Math.min(1, sum / total + f.softBonus) * 100), f.scoreTotal);
+});
+
+test("impression features keep unknown categories null", () => {
+  const f = impressionFeatures(matchV2(makeProfile(), makeRfp({ estimatedValueUsd: null })));
+  assert.equal(f.scoreScope, null);
+});
+
+test("parseImpressionBody drops bad items and rejects bad envelopes", () => {
+  const ok = { rfpId: "a", score: 80, position: 1 };
+  assert.deepEqual(
+    parseImpressionBody(
+      { surface: "matches", items: [ok, ok, { rfpId: "b", score: "80", position: 2 }, { rfpId: "c", score: 5, position: 0 }, null] },
+      50,
+    ),
+    { surface: "matches", items: [ok] },
+  );
+  assert.deepEqual(parseImpressionBody({ surface: "detail", items: [{ rfpId: "a", score: 80 }] }, 50)?.items, [
+    { rfpId: "a", score: 80, position: null },
+  ]);
+  assert.equal(parseImpressionBody({ surface: "email", items: [] }, 50), null);
+  assert.equal(parseImpressionBody({ surface: "matches", items: [ok, ok] }, 1), null);
+  assert.equal(parseImpressionBody(null, 50), null);
+});
+
+test("outcomeForStatus maps pipeline statuses to labels", () => {
+  assert.equal(outcomeForStatus("bid_submitted"), "applied");
+  assert.equal(outcomeForStatus("no_bid"), "no_bid");
+  assert.equal(outcomeForStatus(null), "status_cleared");
 });

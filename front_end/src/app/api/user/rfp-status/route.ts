@@ -7,7 +7,7 @@
 // First entry into the tracker ('saved' from a null state) auto-seeds the
 // 7-item default task template via seedDefaultTasks.
 
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import {
   getPipelineSnapshot,
@@ -20,6 +20,7 @@ import {
 import { seedDefaultTasks } from "@/db/queries/rfp-tasks";
 import { saveGeneratedPoe, saveGeneratedProposal } from "@/lib/rfp-status";
 import { recordEvent } from "@/lib/event-log";
+import { logMatchOutcome, outcomeForStatus } from "@/lib/match-learning-log";
 import type { ServerEventType } from "@/lib/events";
 
 const RFP_ID_PATTERN = /^[\w\-.:]{1,200}$/;
@@ -103,6 +104,15 @@ export async function PATCH(request: Request) {
         }
       }
       void recordEvent(user.username, statusEventType(status as PipelineStatus | null, null), { rfpId: id });
+      const outcomeAt = new Date();
+      after(() =>
+        logMatchOutcome({
+          userId: user.userId,
+          rfpId: id,
+          outcome: outcomeForStatus(status as PipelineStatus | null),
+          outcomeAt,
+        }),
+      );
     }
 
     if (submit_match_feedback && typeof submit_match_feedback === "object") {
@@ -130,6 +140,16 @@ export async function PATCH(request: Request) {
           matchScore: match_score,
           matchTier: match_tier,
         });
+        const outcomeAt = new Date();
+        after(() =>
+          logMatchOutcome({
+            userId: user.userId,
+            rfpId: id,
+            outcome: rating === "good" ? "thumbs_up" : "thumbs_down",
+            outcomeAt,
+            reason: typeof reason === "string" ? reason : undefined,
+          }),
+        );
       }
     }
 
@@ -138,6 +158,10 @@ export async function PATCH(request: Request) {
       if (id && isValidRfpId(id)) {
         await removeMatchFeedback(user.userId, id);
         void recordEvent(user.username, "match_feedback_removed", { rfpId: id });
+        const outcomeAt = new Date();
+        after(() =>
+          logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt }),
+        );
       }
     }
 

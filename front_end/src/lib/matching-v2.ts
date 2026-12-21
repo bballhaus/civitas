@@ -108,6 +108,11 @@ export interface MatchResult {
   };
   // Aggregate disqualifier reasons surfaced when primeEligible=false.
   gateFailures: string[];
+  // Provenance for the learning log. Optional because MatchResults cached in
+  // match_state before these fields existed don't have them.
+  softBonus?: number;
+  weightsVersion?: string;
+  modelVersion?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,7 +129,13 @@ export interface MatchResult {
 // the RFP's NAICS list. The two are paired by design: Capability says "you
 // CAN do this work," Specialty says "you specifically chose this." Scope
 // is the dollar-value/budget-band scorer (unchanged from v1).
-const WEIGHTS: Record<string, number> = {
+//
+// Bump WEIGHTS_VERSION whenever a value here changes, and MODEL_VERSION
+// whenever a scorer's logic changes. Logged impressions carry both, and
+// training can't separate old scores from new ones without them.
+export const WEIGHTS_VERSION = "hand-tuned-1";
+export const MODEL_VERSION = "matching-v2.0";
+export const WEIGHTS: Record<string, number> = {
   capability: 0.4,
   specialty: 0.1,
   scope: 0.15,
@@ -177,6 +188,9 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
     breakdown: primeBreakdown,
     subTrack: sub,
     gateFailures,
+    softBonus,
+    weightsVersion: WEIGHTS_VERSION,
+    modelVersion: MODEL_VERSION,
   };
 }
 

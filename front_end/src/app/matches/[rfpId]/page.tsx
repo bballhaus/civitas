@@ -24,6 +24,7 @@ import {
   setCachedProfile,
 } from "@/lib/api";
 import { trackEvent } from "@/lib/event-tracker";
+import { logDetailImpression } from "@/lib/impression-tracker";
 import type { CompanyProfile } from "@/lib/rfp-matching";
 
 // Save state is server-persisted via match_state. Toggling Save on this
@@ -267,6 +268,7 @@ export default function RfpDetailPage() {
           matchTier: d.tier,
           source: "rfp_detail",
         });
+        logDetailImpression(d.rfp.id, d.score);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load");

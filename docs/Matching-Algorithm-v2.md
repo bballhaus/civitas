@@ -234,4 +234,5 @@ weak?"
 
 See [Matching Fine-Tuning](Matching-Finetuning) for the planned
 logistic-regression weight-learning system that will eventually
-consume this feedback plus per-impression logs.
+consume this feedback plus per-impression logs. The logs themselves
+(`match_impressions`, `match_outcomes`) are live; see § 3.0 there.
