@@ -26,6 +26,7 @@ import {
   checkCertification,
   checkSetAside,
   heldCertifications,
+  isBidPaperwork,
   parseCertifications,
   type RequirementStatus,
 } from "@/lib/certifications";
@@ -226,12 +227,7 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
     ? rfp.licensesRequired
     : requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) });
   if (licenses && licenses.length > 0) {
-    const heldClasses = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
-    const missing = licenses.filter((req) => {
-      // More than one class in an entry means any of them qualifies.
-      const accepted = parseLicenseClasses(req);
-      return accepted.length > 0 && !accepted.some((c) => heldClasses.has(c));
-    });
+    const missing = licenses.filter((req) => lacksLicense(profile, req));
     if (missing.length > 0) {
       failures.push(`Missing license class: ${missing.join(", ")}`);
     }
@@ -256,22 +252,15 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // Hard work area — profile asserts "won't travel outside these" via the
   // is_hard flag; if it's set on any row, the RFP location must match at least
   // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
-  const hardAreas = profile.workAreas.filter((w) => w.isHard);
-  if (hardAreas.length > 0 && rfp.location) {
-    // A location we can't place isn't proof it's outside; findRequirementsToCheck
-    // flags it instead.
-    const location = matchableLocation(rfp.location, rfp.agency);
-    if (location && !isWithinHardWorkAreas(location, hardAreas)) {
-      failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
-    }
+  if (hardLocationStatus(profile, rfp) === "missing") {
+    const hardAreas = profile.workAreas.filter((w) => w.isHard);
+    failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
   }
 
   // Past gov experience gate. govExperience is a text[] — a profile claiming
   // {none} or an empty/null array fails the gate; any other tier (local,
   // state, federal) lets it through.
-  const govTiers = profile.govExperience ?? [];
-  const hasRealGovExp = govTiers.some((t) => t && t !== "none");
-  if (rfp.requiresPastGovExp === true && !hasRealGovExp) {
+  if (rfp.requiresPastGovExp === true && !hasGovExperience(profile)) {
     failures.push("Requires past government contract experience");
   }
 
@@ -282,19 +271,42 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // lock out profiles that haven't yet picked NAICS or RFPs from
   // sources without NAICS extraction.
   // Codes outside our catalog count as unknown: no vendor can select them.
-  const primaryNaics = rfp.naicsCodes?.find((c) => c in NAICS_MAP);
-  const profileNaics = profile.naicsCodes ?? [];
-  if (primaryNaics && profileNaics.length > 0) {
-    const bestSim = Math.max(
-      ...profileNaics.map((vc) => lookupNaicsSimilarity(vc, primaryNaics)),
-    );
-    if (bestSim < 0.5) {
-      const primaryTitle = NAICS_MAP[primaryNaics] ?? primaryNaics;
-      failures.push(`Required capability (NAICS ${primaryNaics} — ${primaryTitle}) doesn't substantially match your industries`);
-    }
+  const industry = unmatchedIndustry(profile, rfp);
+  if (industry) {
+    failures.push(`Required capability (NAICS ${industry}) doesn't substantially match your industries`);
   }
 
   return failures;
+}
+
+// More than one class in an entry means any of them qualifies.
+function lacksLicense(profile: FullProfile, req: string): boolean {
+  const held = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
+  const accepted = parseLicenseClasses(req);
+  return accepted.length > 0 && !accepted.some((c) => held.has(c));
+}
+
+// Null when the vendor set no hard work area or the RFP gives no location. A
+// location we can't place isn't proof it's outside the area.
+function hardLocationStatus(profile: FullProfile, rfp: RfpCacheRow): RequirementStatus | null {
+  const hardAreas = profile.workAreas.filter((w) => w.isHard);
+  if (hardAreas.length === 0 || !rfp.location) return null;
+  const location = matchableLocation(rfp.location, rfp.agency);
+  if (location) return isWithinHardWorkAreas(location, hardAreas) ? "met" : "missing";
+  return matchWorkAreas(rfp.location, profile.workAreas).matched ? "met" : "unrecognized";
+}
+
+function hasGovExperience(profile: FullProfile): boolean {
+  return (profile.govExperience ?? []).some((t) => t && t !== "none");
+}
+
+// The RFP's main industry when none of the vendor's NAICS codes come close to it.
+function unmatchedIndustry(profile: FullProfile, rfp: RfpCacheRow): string | null {
+  const primary = rfp.naicsCodes?.find((c) => c in NAICS_MAP);
+  const held = profile.naicsCodes ?? [];
+  if (!primary || held.length === 0) return null;
+  const best = Math.max(...held.map((c) => lookupNaicsSimilarity(c, primary)));
+  return best < 0.5 ? `${primary} — ${NAICS_MAP[primary]}` : null;
 }
 
 // Qualifying for any one listed set-aside is enough, so one we can't read might
@@ -318,13 +330,71 @@ function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string
     (req) => parseLicenseClasses(req).length === 0,
   );
   const location =
-    rfp.location &&
-    profile.workAreas.some((w) => w.isHard) &&
-    !matchWorkAreas(rfp.location, profile.workAreas).matched &&
-    !matchableLocation(rfp.location, rfp.agency)
-      ? [`Work location: ${rfp.location}`]
-      : [];
+    hardLocationStatus(profile, rfp) === "unrecognized" ? [`Work location: ${rfp.location}`] : [];
   return [...new Set([...licenses, ...certs, ...setAsides, ...location])];
+}
+
+export interface HardRequirement {
+  label: string;
+  text: string;
+  status: RequirementStatus;
+}
+
+/**
+ * Everything that can rule a vendor out as prime, with whether they meet it.
+ * Uses the same checks as the hard gates, so "missing" here means ineligible.
+ */
+export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRequirement[] {
+  const out: HardRequirement[] = [];
+  const add = (label: string, text: string, status: RequirementStatus) => {
+    if (!out.some((r) => r.label === label && r.text === text)) out.push({ label, text, status });
+  };
+
+  // Show the RFP's own wording, plus any stored class that wording doesn't cover.
+  const raw = rawLicenseRequirements(rfp.raw);
+  const covered = new Set(requiredLicenses({ licenses_required: raw }));
+  for (const text of raw) {
+    const classes = requiredLicenses({ licenses_required: [text] });
+    if (!classes) add("License", text, "unrecognized");
+    else add("License", text, classes.some((c) => lacksLicense(profile, c)) ? "missing" : "met");
+  }
+  for (const c of rfp.licensesRequired ?? []) {
+    if (!covered.has(c)) add("License", c, lacksLicense(profile, c) ? "missing" : "met");
+  }
+
+  const held = heldCertifications(profile);
+  for (const text of rfp.certificationsRequired ?? []) {
+    if (!text.trim() || isBidPaperwork(text)) continue;
+    const status = checkCertification(text, held);
+    // Older manifests list licenses here; the license rows above cover them.
+    if (status === "unrecognized" && requiredLicenses({ certifications: [text] })) continue;
+    add("Certification", text, status);
+  }
+
+  // Any one listed set-aside is enough. A partial one doesn't restrict who can bid.
+  const setAsides = rfp.setAsideLockout ?? [];
+  if (setAsides.length > 0 && !setAsides.some((s) => /\bpartial\b/i.test(s))) {
+    add("Set-aside", setAsides.join(" or "), setAsideStatus(rfp, held));
+  }
+
+  // Profiles don't record clearances, so the vendor has to check.
+  const clearances = (rfp.raw as { clearances_required?: unknown } | null)?.clearances_required;
+  for (const c of Array.isArray(clearances) ? clearances : []) {
+    if (typeof c === "string" && c.trim()) add("Clearance", c, "unrecognized");
+  }
+
+  const location = hardLocationStatus(profile, rfp);
+  if (location) add("Work location", rfp.location!, location);
+
+  if (rfp.requiresPastGovExp === true) {
+    add("Experience", "Past government contracts", hasGovExperience(profile) ? "met" : "missing");
+  }
+
+  // Only worth a row when it rules the vendor out; NAICS codes are listed elsewhere.
+  const industry = unmatchedIndustry(profile, rfp);
+  if (industry) add("Industry", `NAICS ${industry}`, "missing");
+
+  return out;
 }
 
 // ---------------------------------------------------------------------------

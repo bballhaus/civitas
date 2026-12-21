@@ -99,7 +99,7 @@ export function heldCertifications(
 
 // Forms a bidder signs and submits with the bid. PDF extraction reports them as
 // "certifications", but nobody holds them ahead of time, so they can't be missing.
-function isBidPaperwork(req: string): boolean {
+export function isBidPaperwork(req: string): boolean {
   return /\blobbying\b|\bdebarment\b|non-?collusion|drug-?free workplace|affirmative action|equal employment/i.test(req);
 }
 

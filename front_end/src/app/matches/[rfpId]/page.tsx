@@ -28,6 +28,7 @@ import {
 import { trackEvent } from "@/lib/event-tracker";
 import { logDetailImpression, pendingImpressions } from "@/lib/impression-tracker";
 import type { CompanyProfile } from "@/lib/rfp-matching";
+import type { HardRequirement } from "@/lib/matching-v2";
 
 // Save state is server-persisted via match_state. Toggling Save on this
 // page is the entry point into the Bidding Process Tracker — the new row's
@@ -101,7 +102,7 @@ interface DetailResponse {
   primeEligible: boolean;
   subEligible: boolean;
   gateFailures: string[];
-  requirementsToCheck: string[];
+  hardRequirements: HardRequirement[];
   incumbent: {
     state: "likely" | "open_field" | "unknown";
     confidence: number | null;
@@ -963,45 +964,11 @@ export default function RfpDetailPage() {
           )}
         </section>
 
-        {/* Always visible: these decide whether the vendor can bid at all. */}
-        <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
-          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-            Licenses and certifications
-          </h2>
-          {data.rfp.licensesRequired.length + data.rfp.certificationsRequired.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-600">
-              We didn&apos;t find any in this RFP. Check the original documents before you bid.
-            </p>
-          ) : (
-            <dl className="mt-3 space-y-3 text-sm">
-              {(
-                [
-                  ["Licenses", data.rfp.licensesRequired],
-                  ["Certifications", data.rfp.certificationsRequired],
-                ] as const
-              ).map(([label, items]) => (
-                <div key={label}>
-                  <dt className="font-semibold text-slate-700">{label}</dt>
-                  <dd className="mt-1 text-slate-600">
-                    {items.length === 0 ? (
-                      "None found"
-                    ) : (
-                      <ul className="list-disc pl-5 space-y-0.5">
-                        {[...new Set(items)].map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </section>
+        <HardRequirements data={data} />
 
         {/* About this RFP — Claude-generated structured requirements summary
             plus the structured key-requirements fields (deliverables,
-            NAICS, set-asides, evaluation criteria, etc.) extracted
+            NAICS codes, evaluation criteria, etc.) extracted
             from the RFP PDFs. One collapsible covering all of it. */}
         <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
           <button
@@ -1025,13 +992,7 @@ export default function RfpDetailPage() {
             // Deliverables explicitly prioritized in the prompt as the most
             // important bullet list. The fields below stay as chips because
             // chip form is scannable in a way prose isn't.
-            const hasClearances = data.rfp.clearancesRequired.length > 0;
-            const hasSetAsides = data.rfp.setAsideTypes.length > 0;
             const hasNaics = data.rfp.naicsCodes.length > 0;
-            const anyKeyRequirement =
-              hasClearances ||
-              hasSetAsides ||
-              hasNaics;
             return (
               <div className="mt-3">
                 {requirementsSummaryLoading && !requirementsSummary ? (
@@ -1056,97 +1017,25 @@ export default function RfpDetailPage() {
                     {data.rfp.contractDuration}
                   </p>
                 )}
-                {anyKeyRequirement && (
-                  <div className="mt-5 pt-5 border-t border-slate-200 space-y-5 text-sm">
-                    {hasNaics && (
-                      <div>
-                        <h4 className="font-semibold text-slate-700 mb-1.5">NAICS codes</h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {data.rfp.naicsCodes.map((n) => (
-                            <span
-                              key={n}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
-                            >
-                              {n}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {hasClearances && (
-                      <div>
-                        <h4 className="font-semibold text-slate-700 mb-1.5">Clearances required</h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {data.rfp.clearancesRequired.map((c, i) => (
-                            <span
-                              key={i}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-50 text-amber-700 border border-amber-100"
-                            >
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {hasSetAsides && (
-                      <div>
-                        <h4 className="font-semibold text-slate-700 mb-1.5">Set-asides</h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {data.rfp.setAsideTypes.map((s, i) => (
-                            <span
-                              key={i}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-violet-50 text-violet-700 border border-violet-100"
-                            >
-                              {s}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                {hasNaics && (
+                  <div className="mt-5 pt-5 border-t border-slate-200 text-sm">
+                    <h4 className="font-semibold text-slate-700 mb-1.5">NAICS codes</h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {data.rfp.naicsCodes.map((n) => (
+                        <span
+                          key={n}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
+                        >
+                          {n}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
             );
           })()}
         </section>
-
-        {data.requirementsToCheck.length > 0 && (
-          <div className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-slate-200 p-5">
-            <h3 className="text-sm font-bold text-slate-900">Check these requirements</h3>
-            <p className="mt-1 text-sm text-slate-600">
-              We couldn&apos;t tell whether you meet these. They don&apos;t affect your score.
-            </p>
-            <ul className="mt-2 space-y-1 text-sm text-slate-700 list-disc pl-5">
-              {data.requirementsToCheck.map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {/* Eligibility callouts when prime gates failed */}
-        {!data.primeEligible && data.gateFailures.length > 0 && (
-          <div className="mb-6 bg-amber-50/80 backdrop-blur-sm rounded-2xl border border-amber-200 p-5">
-            <h3 className="text-sm font-bold text-amber-900">Not eligible as prime</h3>
-            <ul className="mt-2 space-y-1 text-sm text-amber-800">
-              {data.gateFailures.map((g) => (
-                <li key={g} className="flex items-start gap-2">
-                  <span className="text-amber-700">•</span>
-                  {g}
-                </li>
-              ))}
-            </ul>
-            {data.subEligible ? (
-              <p className="mt-3 text-sm text-amber-900">
-                You may still qualify as a subcontractor — see the <strong>Sub</strong> tab below.
-              </p>
-            ) : (
-              <p className="mt-3 text-sm text-amber-900">
-                And the sub track doesn&apos;t look eligible either based on your current profile.
-              </p>
-            )}
-          </div>
-        )}
 
         {/* Prime/Sub tabs */}
         <div className="mb-4 flex items-center gap-1 bg-white/70 backdrop-blur-sm rounded-xl border border-slate-200 p-1 w-fit">
@@ -1334,6 +1223,59 @@ export default function RfpDetailPage() {
         )}
       </main>
     </div>
+  );
+}
+
+const REQUIREMENT_STYLE = {
+  missing: { icon: "✕", word: "Not met", row: "bg-red-50 text-red-900", badge: "bg-red-600" },
+  unrecognized: { icon: "?", word: "Check", row: "bg-amber-50 text-amber-900", badge: "bg-amber-600" },
+  met: { icon: "✓", word: "Met", row: "bg-emerald-50 text-emerald-900", badge: "bg-emerald-700" },
+} as const;
+
+function HardRequirements({ data }: { data: DetailResponse }) {
+  const rows = [...data.hardRequirements];
+  // The score is cached, so it can lag the live rows after a profile change.
+  if (!data.primeEligible && !rows.some((r) => r.status === "missing")) {
+    rows.push(...data.gateFailures.map((text) => ({ label: "Prime", text, status: "missing" as const })));
+  }
+  const order = Object.keys(REQUIREMENT_STYLE);
+  rows.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+
+  return (
+    <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
+      <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Hard requirements</h2>
+      {rows.length === 0 ? (
+        <p className="mt-3 text-sm text-slate-600">None found in this RFP.</p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {rows.map((r) => {
+            const s = REQUIREMENT_STYLE[r.status];
+            return (
+              <li key={`${r.label}:${r.text}`} className={`flex items-center gap-3 rounded-xl px-4 py-3 ${s.row}`}>
+                <span
+                  aria-hidden="true"
+                  className={`shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white ${s.badge}`}
+                >
+                  {s.icon}
+                </span>
+                <span className="min-w-0 flex-1 break-words">
+                  <span className="block text-xs">{r.label}</span>
+                  <span className="block text-sm font-semibold">{r.text}</span>
+                </span>
+                <span className="shrink-0 text-sm font-bold">{s.word}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!data.primeEligible && (
+        <p className="mt-3 text-sm text-slate-600">
+          {data.subEligible
+            ? "You can't bid as prime, but you may qualify as a subcontractor."
+            : "You can't bid as prime or subcontractor with your current profile."}
+        </p>
+      )}
+    </section>
   );
 }
 
