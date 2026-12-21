@@ -660,3 +660,12 @@ test("hard requirements: a missing row appears exactly when prime is blocked", (
     }
   }
 });
+
+test("hard requirements: a preferred area doesn't satisfy a hard travel limit", () => {
+  const area = (name: string, isHard: boolean) => ({ kind: "city", name, isHard, radiusMiles: null });
+  const profile = makeProfile({
+    workAreas: [area("San Jose", true), area("Smallville", false)] as FullProfile["workAreas"],
+  });
+  const rfp = makeRfp({ location: "Smallville", agency: "Department of General Services" });
+  assert.equal(hardRequirements(profile, rfp).find((r) => r.label === "Work location")?.status, "unrecognized");
+});

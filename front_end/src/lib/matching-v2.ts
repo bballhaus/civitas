@@ -293,7 +293,7 @@ function hardLocationStatus(profile: FullProfile, rfp: RfpCacheRow): Requirement
   if (hardAreas.length === 0 || !rfp.location) return null;
   const location = matchableLocation(rfp.location, rfp.agency);
   if (location) return isWithinHardWorkAreas(location, hardAreas) ? "met" : "missing";
-  return matchWorkAreas(rfp.location, profile.workAreas).matched ? "met" : "unrecognized";
+  return matchWorkAreas(rfp.location, hardAreas).matched ? "met" : "unrecognized";
 }
 
 function hasGovExperience(profile: FullProfile): boolean {
