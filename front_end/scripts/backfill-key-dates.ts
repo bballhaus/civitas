@@ -28,7 +28,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "../src/db/client";
 import { rfpCache } from "../src/db/schema";
-import { parseDeadline } from "../src/lib/parse-deadline";
+import { pacificDateString, parseDeadline } from "../src/lib/parse-deadline";
 
 const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL ?? "claude-haiku-4-5-20251001";
 const MAX_TEXT_CHARS = 90_000;
@@ -170,7 +170,7 @@ function tsFromEntry(e: KeyDateEntry | null | undefined): Date | null {
 
 function dateOnlyFromEntry(e: KeyDateEntry | null | undefined): string | null {
   const ts = tsFromEntry(e);
-  return ts ? ts.toISOString().slice(0, 10) : null;
+  return ts ? pacificDateString(ts) : null;
 }
 
 function sourcesBlob(kd: ExtractedKeyDates): Record<string, KeyDateEntry> | null {

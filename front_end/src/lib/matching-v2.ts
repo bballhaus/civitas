@@ -22,6 +22,7 @@
 //   5. Every category produces a citation: the RFP phrase + the profile
 //      claim that justifies the score (spec § 9.10).
 
+import { parseLicenseClasses } from "@/lib/license-classes";
 import type { FullProfile } from "@/db/queries/profile";
 import { isWithinHardWorkAreas, matchWorkAreas } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
@@ -208,8 +209,9 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   if (rfp.licensesRequired && rfp.licensesRequired.length > 0) {
     const heldClasses = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
     const missing = rfp.licensesRequired.filter((req) => {
-      const reqClass = normalizeLicenseClass(req);
-      return reqClass && !heldClasses.has(reqClass);
+      // More than one class in an entry means any of them qualifies.
+      const accepted = parseLicenseClasses(req);
+      return accepted.length > 0 && !accepted.some((c) => heldClasses.has(c));
     });
     if (missing.length > 0) {
       failures.push(`Missing license class: ${missing.join(", ")}`);
@@ -285,16 +287,6 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   }
 
   return failures;
-}
-
-// Common normalization for the CSLB class strings the RFP scrapers surface.
-function normalizeLicenseClass(s: string): string | null {
-  const trimmed = s.trim().toUpperCase();
-  if (!trimmed) return null;
-  // Match "CLASS A", "A", "C-12", "C 12" etc.
-  const m = trimmed.match(/(?:CLASS\s+)?([A-Z](?:[-\s]?\d{1,2})?)/);
-  if (!m) return null;
-  return m[1].replace(/\s+/g, "-");
 }
 
 // Tiny inline canonicalizer for set-aside / hard-cert names. Matches the

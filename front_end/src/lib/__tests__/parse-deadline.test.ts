@@ -1,66 +1,47 @@
 // Regression coverage for the manifest deadline formats we've seen in
-// production. Cal eProcure historically returned NULL deadlines (and so
-// got excluded from /matches + daily-roundup) because Node's `new Date()`
-// can't parse its "MM/DD/YYYY HH:MMAM/PM PDT" shape — see the comment in
-// parse-deadline.ts.
+// production. Assertions are exact instants, so they hold in any machine
+// timezone (CI and Vercel run in UTC).
 //
 // Run with: npx tsx --test src/lib/__tests__/parse-deadline.test.ts
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseDeadline } from "../parse-deadline";
+import { pacificDateString, parseDeadline } from "../parse-deadline";
 
-test("OpenGov ISO 8601 parses", () => {
-  const d = parseDeadline("2026-06-24T06:59:00.000Z");
-  assert.ok(d);
-  assert.equal(d.toISOString(), "2026-06-24T06:59:00.000Z");
-});
+const cases: [string, string, string][] = [
+  ["OpenGov ISO with Z", "2026-06-24T06:59:00.000Z", "2026-06-24T06:59:00.000Z"],
+  ["ISO with offset", "2026-06-24T10:00:00-04:00", "2026-06-24T14:00:00.000Z"],
+  ["BidSync PDT", "Apr 16, 2026 5:00:00 AM PDT", "2026-04-16T12:00:00.000Z"],
+  ["Cal eProcure PDT", "04/09/2026 10:00AM PDT", "2026-04-09T17:00:00.000Z"],
+  ["Cal eProcure PST", "01/09/2026 10:00AM PST", "2026-01-09T18:00:00.000Z"],
+  ["Cal eProcure U+00A0", "04/03/2026\u00a0 4:00PM PDT", "2026-04-03T23:00:00.000Z"],
+  ["noon", "04/09/2026 12:00PM PDT", "2026-04-09T19:00:00.000Z"],
+  ["midnight", "04/09/2026 12:00AM PDT", "2026-04-09T07:00:00.000Z"],
+  ["no zone label", "04/09/2026 2:00 PM", "2026-04-09T21:00:00.000Z"],
+  ["zone-less ISO datetime", "2026-04-09T14:00", "2026-04-09T21:00:00.000Z"],
+  ["ISO date only", "2026-04-09", "2026-04-09T07:00:00.000Z"],
+  ["US date only", "04/09/2026", "2026-04-09T07:00:00.000Z"],
+  ["morning after spring-forward", "03/08/2026 8:00AM PDT", "2026-03-08T15:00:00.000Z"],
+  ["other explicit zone", "Apr 16, 2026 5:00 PM EDT", "2026-04-16T21:00:00.000Z"],
+];
 
-test("BidSync 'Apr 16, 2026 5:00:00 AM PDT' parses", () => {
-  const d = parseDeadline("Apr 16, 2026 5:00:00 AM PDT");
-  assert.ok(d);
-});
-
-test("Cal eProcure 'MM/DD/YYYY H:MMAM PDT' parses", () => {
-  const d = parseDeadline("04/09/2026 10:00AM PDT");
-  assert.ok(d, "caleprocure deadline must parse to a Date, not null");
-  assert.equal(d.getFullYear(), 2026);
-  assert.equal(d.getMonth(), 3); // April
-  assert.equal(d.getDate(), 9);
-  assert.equal(d.getHours(), 10);
-  assert.equal(d.getMinutes(), 0);
-});
-
-test("Cal eProcure PM time parses", () => {
-  const d = parseDeadline("04/03/2026 4:00PM PDT");
-  assert.ok(d);
-  assert.equal(d.getHours(), 16);
-});
-
-test("Cal eProcure with U+00A0 between date and time parses", () => {
-  // Real samples from the manifest include a non-breaking space in
-  // posted_date / sometimes deadline. Should still parse.
-  const d = parseDeadline("04/03/2026  4:00PM PDT");
-  assert.ok(d);
-  assert.equal(d.getDate(), 3);
-});
-
-test("Cal eProcure 12:00 noon vs midnight handled", () => {
-  const noon = parseDeadline("04/09/2026 12:00PM PDT");
-  const midnight = parseDeadline("04/09/2026 12:00AM PDT");
-  assert.ok(noon && midnight);
-  assert.equal(noon.getHours(), 12);
-  assert.equal(midnight.getHours(), 0);
-});
+for (const [name, input, expected] of cases) {
+  test(`parses ${name}`, () => {
+    assert.equal(parseDeadline(input)?.toISOString(), expected);
+  });
+}
 
 test("TBD / empty / null returns null", () => {
-  assert.equal(parseDeadline("TBD"), null);
-  assert.equal(parseDeadline("tbd"), null);
-  assert.equal(parseDeadline(""), null);
-  assert.equal(parseDeadline(null), null);
-  assert.equal(parseDeadline(undefined), null);
+  for (const v of ["TBD", "tbd", "", "  ", null, undefined]) {
+    assert.equal(parseDeadline(v), null);
+  }
 });
 
 test("Garbage returns null instead of throwing", () => {
   assert.equal(parseDeadline("not a date"), null);
+});
+
+test("pacificDateString keeps a 5 PM Pacific deadline on its own day", () => {
+  assert.equal(pacificDateString(parseDeadline("04/09/2026 5:00PM PDT")!), "2026-04-09");
+  assert.equal(pacificDateString(parseDeadline("2026-04-09")!), "2026-04-09");
 });

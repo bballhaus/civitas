@@ -499,6 +499,19 @@ test("a partial set-aside leaves the rest open to anyone", () => {
   assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
 });
 
+// ---------------------------------------------------------------------------
+// License gate
+// ---------------------------------------------------------------------------
+
+test("license gate: either class satisfies an either/or requirement; PE holders pass", () => {
+  const holding = (licenseClass: string) => makeProfile({ licenses: [license(licenseClass)] });
+  const eitherOr = makeRfp({ licensesRequired: ["A or C-12"] });
+  assert.equal(matchV2(holding("A"), eitherOr).primeEligible, true);
+  assert.equal(matchV2(holding("C-12"), eitherOr).primeEligible, true);
+  assert.equal(matchV2(holding("C-20"), eitherOr).primeEligible, false);
+  assert.equal(matchV2(holding("PE"), makeRfp({ licensesRequired: ["PE"] })).primeEligible, true);
+});
+
 test("certifications typed in by name count for set-asides", () => {
   // IDs exactly as the onboarding form slugs them.
   const edwosb = makeRfp({ setAsideLockout: ["Economically Disadvantaged WOSB (EDWOSB) Program Set-Aside"] });

@@ -5,6 +5,7 @@
 // template so the user has structure out of the box.
 
 import { and, asc, eq } from "drizzle-orm";
+import { pacificDateString } from "@/lib/parse-deadline";
 import { db } from "../client";
 import { rfpCache, rfpTasks, type RfpTask } from "../schema";
 
@@ -52,9 +53,10 @@ export const DEFAULT_TASK_TEMPLATE: ReadonlyArray<{
 // are day-granularity.
 function toDateOnly(d: Date | string | null): string | null {
   if (!d) return null;
-  const date = d instanceof Date ? d : new Date(d);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toISOString().slice(0, 10);
+  // `date` columns already arrive as YYYY-MM-DD.
+  if (typeof d === "string") return d.slice(0, 10);
+  if (Number.isNaN(d.getTime())) return null;
+  return pacificDateString(d);
 }
 
 export async function getTasksForRfp(userId: string, rfpId: string): Promise<RfpTask[]> {
