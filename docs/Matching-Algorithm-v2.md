@@ -232,7 +232,7 @@ become meaningless, but the snapshot lets us answer "of all matches
 we showed at 75+ that users thumbed down, what categories were
 weak?"
 
-See [Matching Fine-Tuning](Matching-Finetuning) for the planned
-logistic-regression weight-learning system that will eventually
-consume this feedback plus per-impression logs. The logs themselves
-(`match_impressions`, `match_outcomes`) are live; see § 3.0 there.
+See [Matching Fine-Tuning](Matching-Finetuning) for the
+model that learns weights from this feedback and the per-impression
+logs (§ 4.0 there). It is run by hand, and scores keep using the
+hand-tuned weights until someone promotes learned ones.

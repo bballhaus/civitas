@@ -23,6 +23,8 @@ export interface ShownItem {
   /** matchResultKey() of the result the user was looking at. */
   resultKey: string;
   position: number | null;
+  /** Placed by the exploration policy rather than by its score. */
+  exploration: boolean;
 }
 
 /** Which score and breakdown the user was looking at. */
@@ -69,31 +71,36 @@ export function outcomeForStatus(status: PipelineStatus | null): MatchOutcome {
 }
 
 const MAX_RFP_ID_LEN = 200;
+const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Validate the client payload. Returns null if the envelope is malformed. */
 export function parseImpressionBody(
   body: unknown,
   maxItems: number,
-): { surface: ImpressionSurface; items: ShownItem[] } | null {
+): { surface: ImpressionSurface; visitId: string | null; items: ShownItem[] } | null {
   if (!body || typeof body !== "object") return null;
-  const { surface, items } = body as { surface?: unknown; items?: unknown };
+  const { surface, items, visitId } = body as { surface?: unknown; items?: unknown; visitId?: unknown };
   if (!SURFACES.includes(surface as ImpressionSurface)) return null;
   if (!Array.isArray(items) || items.length > maxItems) return null;
 
   const out = new Map<string, ShownItem>();
   for (const raw of items) {
     if (!raw || typeof raw !== "object") continue;
-    const { rfpId, resultKey, position } = raw as Record<string, unknown>;
+    const { rfpId, resultKey, position, exploration } = raw as Record<string, unknown>;
     if (typeof rfpId !== "string" || !rfpId || rfpId.length > MAX_RFP_ID_LEN) continue;
     if (typeof resultKey !== "string" || !resultKey) continue;
     if (surface === "matches" || surface === "matches_sub") {
       if (!Number.isInteger(position) || (position as number) < 1 || (position as number) > 100_000) continue;
-      out.set(rfpId, { rfpId, resultKey, position: position as number });
+      out.set(rfpId, { rfpId, resultKey, position: position as number, exploration: exploration === true });
     } else {
-      out.set(rfpId, { rfpId, resultKey, position: null });
+      out.set(rfpId, { rfpId, resultKey, position: null, exploration: false });
     }
   }
-  return { surface: surface as ImpressionSurface, items: [...out.values()] };
+  return {
+    surface: surface as ImpressionSurface,
+    visitId: typeof visitId === "string" && UUID_RE.test(visitId) ? visitId : null,
+    items: [...out.values()],
+  };
 }
 
 /** Flatten a MatchResult into the feature columns of match_impressions. */
@@ -140,6 +147,7 @@ export async function logMatchImpressions(
   userId: string,
   surface: ImpressionSurface,
   items: ShownItem[],
+  visitId: string | null = null,
 ): Promise<number> {
   if (items.length === 0) return 0;
   try {
@@ -170,6 +178,8 @@ export async function logMatchImpressions(
           rfpDeadline: r.rfp.deadline,
           surface,
           position: item.position,
+          visitId,
+          isExploration: item.exploration,
           weightsVersion: m.weightsVersion,
           modelVersion: m.modelVersion,
           ...impressionFeatures(m),

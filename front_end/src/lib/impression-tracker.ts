@@ -18,6 +18,8 @@ const CONFIRM_TIMEOUT_MS = 1_000;
 const MAX_BATCH = 50; // matches kpi.maxBatchSize in civitas.config.json
 
 interface ShownCard {
+  /** Identifies the filters and sort in effect. A new view starts a new visit. */
+  view: string;
   /** "matches_sub" when the list shows and ranks by the subcontractor score. */
   surface: "matches" | "matches_sub";
   rfpId: string;
@@ -25,11 +27,15 @@ interface ShownCard {
   resultKey: string;
   /** 1 = top of the list. */
   position: number;
+  /** Placed by the exploration policy rather than by its score. */
+  exploration: boolean;
 }
 
 let observer: IntersectionObserver | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let queue: ShownCard[] = [];
+let queue: (ShownCard & { visitId: string | null })[] = [];
+// Groups the cards that were on offer together: one page visit, one view.
+let visit: { view: string; id: string | null } | null = null;
 const seen = new Set<string>();
 const cards = new Map<Element, ShownCard>();
 const pendingSends = new Set<Promise<void>>();
@@ -79,11 +85,17 @@ function markShown(el: Element): void {
   dwellTimers.delete(el);
   const card = cards.get(el);
   if (!card) return;
-  // Once per page visit, unless a rescore changed what the user is looking at.
+  if (visit?.view !== card.view) {
+    // randomUUID is missing on plain-http origins other than localhost.
+    visit = { view: card.view, id: crypto.randomUUID?.() ?? null };
+    seen.clear();
+  }
+  // Once per visit, unless a rescore changed what the user is looking at.
   const key = `${card.surface}:${card.rfpId}:${card.resultKey}`;
   if (seen.has(key)) return;
   seen.add(key);
-  queue.push(card);
+  // Bound now, so a card still queued when the view changes keeps its visit.
+  queue.push({ ...card, visitId: visit.id });
   if (queue.length >= MAX_BATCH) flush();
   else flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS);
 }
@@ -94,11 +106,18 @@ function flush(): void {
   if (queue.length === 0) return;
   const items = queue;
   queue = [];
-  for (const surface of ["matches", "matches_sub"] as const) {
-    const batch = items
-      .filter((i) => i.surface === surface)
-      .map(({ rfpId, resultKey, position }) => ({ rfpId, resultKey, position }));
-    if (batch.length > 0) void send({ surface, items: batch });
+  const batches = new Map<string, typeof items>();
+  for (const i of items) {
+    const key = `${i.surface}:${i.visitId}`;
+    batches.set(key, [...(batches.get(key) ?? []), i]);
+  }
+  for (const batch of batches.values()) {
+    const { surface, visitId } = batch[0];
+    void send({
+      surface,
+      visitId,
+      items: batch.map(({ rfpId, resultKey, position, exploration }) => ({ rfpId, resultKey, position, exploration })),
+    });
   }
 }
 
@@ -157,6 +176,7 @@ export async function confirmImpression(el: Element | null): Promise<void> {
 export function endImpressionSession(): void {
   flush();
   seen.clear();
+  visit = null;
 }
 
 /** The user opened an RFP's detail page, possibly from an email link. */

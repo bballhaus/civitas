@@ -158,6 +158,7 @@ Postgres (civitas-postgres on RDS, us-east-1)
 ├── contracts, claims                  # uploaded evidence + extracted provenance
 ├── match_state                        # per-(user, rfp) status, feedback snapshot, cached match
 ├── match_impressions, match_outcomes  # append-only learning log (features + labels)
+├── match_weight_posteriors            # snapshots of learned matcher weights
 ├── rfp_tasks                          # per-RFP checklist for the bidding tracker
 ├── generated_documents                # POE / proposal markdown (kept; no live writer today)
 ├── rfp_cache, rfp_bidders, vendors    # denormalized read view of scraped manifests

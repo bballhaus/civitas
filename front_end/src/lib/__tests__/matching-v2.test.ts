@@ -408,10 +408,15 @@ test("parseImpressionBody drops bad items and rejects bad envelopes", () => {
       { surface: "matches", items: [ok, ok, { rfpId: "b", resultKey: 80, position: 2 }, { rfpId: "c", resultKey: "k", position: 0 }, null] },
       50,
     ),
-    { surface: "matches", items: [ok] },
+    { surface: "matches", visitId: null, items: [{ ...ok, exploration: false }] },
   );
+  const visitId = "3f2b8c1e-0a4d-4f6b-9c7e-1d2a3b4c5d6e";
+  const explored = parseImpressionBody({ surface: "matches", visitId, items: [{ ...ok, exploration: true }] }, 50);
+  assert.equal(explored?.visitId, visitId);
+  assert.equal(explored?.items[0].exploration, true);
+  assert.equal(parseImpressionBody({ surface: "matches", visitId: "nope", items: [ok] }, 50)?.visitId, null);
   assert.deepEqual(parseImpressionBody({ surface: "detail", items: [{ rfpId: "a", resultKey: "k" }] }, 50)?.items, [
-    { rfpId: "a", resultKey: "k", position: null },
+    { rfpId: "a", resultKey: "k", position: null, exploration: false },
   ]);
   assert.equal(parseImpressionBody({ surface: "email", items: [] }, 50), null);
   assert.equal(parseImpressionBody({ surface: "matches", items: [ok, ok] }, 1), null);

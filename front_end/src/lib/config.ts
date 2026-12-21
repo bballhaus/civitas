@@ -27,6 +27,8 @@ interface CivitasConfig {
     rateLimit: { limit: number; windowMs: number };
     maxBatchSize: number;
   };
+  /** One in this many /matches slots is exploratory; 0 turns it off. */
+  matching?: { exploreEvery: number };
 }
 
 function loadConfigFile(): CivitasConfig {
@@ -97,4 +99,5 @@ export const config = {
     rateLimit: { limit: 60, windowMs: 60000 },
     maxBatchSize: 50,
   },
+  matching: file.matching ?? { exploreEvery: 0 },
 } as const;

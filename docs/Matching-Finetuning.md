@@ -52,6 +52,7 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 - **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
 - **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Reason edits and undos keep the link of the action they revise, even if the user has switched tracks. Null if there is no impression.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
+- **`visit_id`** groups the cards seen in one visit to the list page under one set of filters and sort. Changing either starts a new one. Cards sharing it were on offer together. Null on detail views and on rows from before the column existed.
 - **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
 
 ### 3.1 Match impression log
@@ -141,6 +142,19 @@ This table is hydrated by the scraping post-process (the same job that produces 
 
 ## 4. The model
 
+### 4.0 What is implemented
+
+A Bayesian choice model, [match-weight-model.ts](../front_end/src/lib/match-weight-model.ts), replaces the plain logistic regression in § 4.1. Where they differ, the code wins.
+
+- **Choices, not yes/no labels.** Each list visit is a choice set: given the cards seen together, how likely was this one to be picked? Utility is `scale × match score − attention × ln(position)`, using the matcher's own weighted average, so unknown categories drop out the same way and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out. Position bias (§ 5.2) is learned alongside.
+- **The hand-tuned weights are the prior.** Each weight is assumed to be within about 2.5x of its current value until the data says otherwise. The result is a mean and covariance, not just a point estimate.
+- **Labels** use the user's final word on an RFP. Saves, bids and good ratings are picks; a bad rating is the same model in reverse, the worst of the visit. Withdrawn, conflicting and `no_bid` actions are ignored. Only cards seen before the pick count as passed over, and none the user acted on. A visit with no action says nothing.
+- **Only prime list visits** with a `visit_id` and the current `MODEL_VERSION` are used. Actions on RFPs reached some other way have no alternatives to compare with.
+
+Run `npm run weights:train` for a report: learned weights, 90% intervals, and a comparison with the current weights on later visits, trained only on what had happened by the cutoff. `--exclude=<user ids>` leaves out team accounts. `--save` stores the posterior in `match_weight_posteriors`, which only affects exploration. Scores change only when someone edits `WEIGHTS`. Nothing runs on a schedule.
+
+**How much data it needs.** `npm run weights:simulate` tests the model on made-up users with known preferences. About 18% of the total weight starts in the wrong category. That falls to roughly 12% after 200 picks and 10% after 400-500. Below about 100 picks, learned weights beat the current ones only about half the time, so don't promote them. The 90% intervals cover the truth about 85% of the time on ranked lists, so read them as slightly too narrow.
+
 ### 4.1 Form
 
 A logistic regression on the 8 dimension sub-scores plus a small set of bias-correction features:
@@ -215,6 +229,12 @@ A match in slot 1 gets ~2–3× more applications than the same match in slot 5,
 - Phase 1: position-as-feature. Phase 2: PBM if needed.
 
 ### 5.3 Feedback-loop collapse
+
+**Implemented, but off:** `matching.exploreEvery` in [civitas.config.json](../civitas.config.json) is 0. Set it to 10 and one slot in every ten goes to the RFP ranked best by one random draw from the weight posterior (Thompson sampling), out of those that would rank below that block of ten. Never in the first three slots of a block, only in the default best-match sort, and never an RFP the user already acted on. The draw is fixed per user per day so the list holds still. Rows are tagged `is_exploration`. They need no 10x weight, because the choice model conditions on what was shown. Code: [match-exploration.ts](../front_end/src/lib/match-exploration.ts).
+
+**It hasn't been shown to help.** Across 225 simulated populations, exploring changed the weight error by under half a point, within noise, for Thompson sampling, random picks and picks where the draw most disagreed with the current score. Ranked lists already vary enough to learn from. It cost nothing measurable either. It is off because users would see slightly out-of-order lists for no proven gain.
+
+The original plan:
 
 Train the model on its own decisions, deploy, train again on the new decisions, repeat. The model learns to reproduce its own scores, not to predict reality. Especially nasty because it looks fine in offline metrics — by definition, the new model agrees with the data it was trained on.
 
@@ -377,13 +397,13 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 - ~~`match_impressions` + `match_outcomes` tables.~~ Done.
 - ~~Logging of impressions and outcomes.~~ Done (§ 3.0).
 - ~~`expired` daily sweep job.~~ Not needed; derived from `rfp_deadline` (§ 3.0).
-- Logistic regression training script; manual run, manual deploy.
+- ~~Logistic regression training script; manual run, manual deploy.~~ Done, as a choice model (§ 4.0).
 - Offline eval set + the four promotion-gate metrics (§ 8.2).
 - No exploration slot yet, no canary — we're collecting clean data first.
 
 ### Phase 2 (~3 weeks)
 
-- Exploration slot (5% of dashboard impressions).
+- ~~Exploration slot (5% of dashboard impressions).~~ Built, switched off (§ 5.3).
 - ECS Fargate scheduled training; weekly cadence.
 - Canary promotion infrastructure (10% user split by stable hash of `user_id`).
 - Per-cohort eval breakouts.

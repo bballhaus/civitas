@@ -14,10 +14,10 @@ Cross-references to active retirements / deferrals live in
 - [x] **Match impression + outcome logging** —
       [Matching-Finetuning § 3](Matching-Finetuning.md#3-data-model)
       `match_impressions` / `match_outcomes` tables.
-- [ ] **Exploration slot** —
+- [x] **Exploration slot** —
       [Matching-Finetuning § 5.3](Matching-Finetuning.md#53-feedback-loop-collapse)
-      show a small share of randomly ranked matches so training data
-      isn't limited to what the matcher already favors.
+      built but switched off (`matching.exploreEvery` is 0): simulations
+      showed no gain.
 - [ ] **Background match scoring for new RFPs** — `rfp_cache` rows
       added by a scrape are scored on first user demand and a
       fire-and-forget background populate via
@@ -41,9 +41,10 @@ Cross-references to active retirements / deferrals live in
 
 ## Correctness (priority 2)
 
-- [ ] **`feedback-driven weight tuning`** — once impression logs land,
-      empirically learn the v2 weight vector per
-      [Matching-Finetuning § 4](Matching-Finetuning.md#4-the-model).
+- [ ] **`feedback-driven weight tuning`** — the model is built
+      ([Matching-Finetuning § 4.0](Matching-Finetuning.md#40-what-is-implemented)).
+      Run `npm run weights:train` as picks come in, and promote learned
+      weights once there are a few hundred.
 - [ ] **NAICS critic ground-truth eval set** — pick ~100 RFPs,
       hand-label primary + secondary NAICS, measure Haiku and Sonnet
       agreement / accuracy. Currently we trust Sonnet over Haiku on

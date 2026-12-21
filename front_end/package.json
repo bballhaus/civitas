@@ -17,6 +17,8 @@
     "rfp-cache:embed": "tsx scripts/embed-rfp-cache.ts",
     "rfp-cache:embed-rebuild": "tsx scripts/embed-rfp-cache-rebuild.ts",
     "rfp-cache:backfill-key-dates": "tsx scripts/backfill-key-dates.ts",
+    "weights:train": "tsx scripts/train-match-weights.ts",
+    "weights:simulate": "tsx scripts/simulate-match-learning.ts",
     "profile:backfill-naics": "tsx scripts/backfill-profile-naics.ts",
     "naics:generate-candidates": "tsx scripts/naics-substitutes/generate-candidates.ts",
     "naics:judge-candidates": "tsx scripts/naics-substitutes/judge-candidates.ts",
