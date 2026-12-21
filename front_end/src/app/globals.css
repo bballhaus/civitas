@@ -427,11 +427,21 @@ html.dark .shadow-slate-200\/50 {
 /* Tracker page FullCalendar & date inputs in dark mode */
 html.dark .tracker-page .fc {
   --fc-border-color: #334155;
-  --fc-page-bg-color: transparent;
+  --fc-page-bg-color: #0f172a;
   --fc-neutral-bg-color: rgba(30, 41, 59, 0.78);
   --fc-list-event-hover-bg-color: rgba(51, 65, 85, 0.6);
   --fc-today-bg-color: rgba(59, 130, 246, 0.16);
   color: #e2e8f0 !important;
+}
+
+html.dark .tracker-page .fc .fc-popover {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+}
+
+html.dark .tracker-page .fc .fc-popover-header {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
 }
 
 html.dark .tracker-page .fc .fc-daygrid-day-number,
