@@ -496,12 +496,7 @@ function ProfileSetupInner() {
       <nav className="sticky top-0 bg-white border-b border-slate-200 z-10">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
           <Link href="/dashboard" className="flex items-center gap-2">
-            <img
-              src="/logo.png"
-              alt="Civitas logo"
-              className="h-12 w-12"
-            />
-            <span className="text-2xl font-bold text-slate-900">Civitas</span>
+            <img src="/logo-full.png" alt="Civitas" className="h-12 w-auto" />
           </Link>
           <div className="flex items-center gap-3">
             <button

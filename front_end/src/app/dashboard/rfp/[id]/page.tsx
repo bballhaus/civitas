@@ -883,8 +883,7 @@ export default function RFPDetailPage() {
       <nav className="sticky top-0 bg-white border-b border-slate-200 z-10 shadow-sm">
         <div className="max-w-full mx-auto px-6 py-4 flex items-center justify-between">
           <Link href="/dashboard" className="flex items-center gap-2">
-            <img src="/logo.png" alt="Civitas logo" className="h-10 w-10" />
-            <span className="text-xl font-bold text-slate-900">Civitas</span>
+            <img src="/logo-full.png" alt="Civitas" className="h-10 w-auto" />
           </Link>
           <Link
             href="/home"
