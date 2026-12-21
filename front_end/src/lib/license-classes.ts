@@ -1,0 +1,71 @@
+// Turns free-text license requirements ("C-20 HVAC Contractor License",
+// "CSLB Class A General Contractor") into the class codes users pick from in
+// onboarding. Shared by the rfp_cache populator and the matcher's license gate
+// so both sides agree on what a requirement means.
+
+import { LICENSE_CLASSES } from "@/lib/onboarding-data";
+
+// Only classes a user can actually hold in their profile. Gating on anything
+// else would disqualify everyone.
+const KNOWN = new Set<string>(LICENSE_CLASSES.map((l) => l.value));
+
+/** Every known license class mentioned in the text, in order, deduplicated. */
+export function parseLicenseClasses(text: string): string[] {
+  const s = text.toUpperCase().trim();
+  if (KNOWN.has(s)) return [s];
+
+  const found: { at: number; cls: string }[] = [];
+
+  for (const m of s.matchAll(/\bC[-\s]?0?(\d{1,2})\b/g)) {
+    found.push({ at: m.index, cls: `C-${m[1]}` });
+  }
+
+  // "Class A" / "Class B" are also commercial driver's licenses.
+  if (!/\bCDL\b|\bDRIVER/.test(s)) {
+    // Covers "Class A", "Class A or B", "Class C-10 or B".
+    const lists = s.matchAll(
+      /\bCLASS(?:IFICATION)?\s+((?:C[-\s]?\d{1,2}|B-2|[AB])\b(?:\s*(?:,|\/|&|\bOR\b|\bAND\b)\s*(?:(?:OR|AND|CLASS)\s+)*(?:C[-\s]?\d{1,2}|B-2|[AB])\b)*)/g,
+    );
+    for (const list of lists) {
+      const start = list.index + list[0].length - list[1].length;
+      for (const m of list[1].matchAll(/\b(?:B-2|[AB])\b/g)) {
+        found.push({ at: start + m.index, cls: m[0] });
+      }
+    }
+    // "A - General Engineering", "B General Building"
+    for (const m of s.matchAll(/\b(A|B)\b\s*[-–—(]?\s*GENERAL (?:ENGINEERING|BUILDING)/g)) {
+      found.push({ at: m.index, cls: m[1] });
+    }
+  }
+
+  for (const m of s.matchAll(/\bPROFESSIONAL ENGINEER\b|\bP\.?E\.? LICENSE\b/g)) {
+    found.push({ at: m.index, cls: "PE" });
+  }
+  for (const m of s.matchAll(/\bDIR\b/g)) found.push({ at: m.index, cls: "DIR" });
+
+  found.sort((a, b) => a.at - b.at);
+  return [...new Set(found.map((f) => f.cls))].filter((c) => KNOWN.has(c));
+}
+
+/**
+ * Requirements to store in rfp_cache.licenses_required. Each entry must be
+ * met; an entry like "A or C-12" is met by holding either one.
+ */
+export function requiredLicenses(event: {
+  licenses_required?: string[] | null;
+  certifications?: string[] | null;
+}): string[] | null {
+  const out = new Set<string>();
+  const add = (text: string, classes: string[]) => {
+    if (classes.length > 1 && /\bOR\b/i.test(text)) out.add(classes.join(" or "));
+    else classes.forEach((c) => out.add(c));
+  };
+  for (const text of event.licenses_required ?? []) add(text, parseLicenseClasses(text));
+  // Manifests from before licenses_required existed mixed licenses into
+  // certifications. DIR registration stays a certification there, since the
+  // matcher's certification gate already handles it.
+  for (const text of event.certifications ?? []) {
+    add(text, parseLicenseClasses(text).filter((c) => c !== "DIR"));
+  }
+  return out.size > 0 ? [...out] : null;
+}

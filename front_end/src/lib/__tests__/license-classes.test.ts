@@ -1,0 +1,49 @@
+// Run with: npx tsx --test src/lib/__tests__/license-classes.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseLicenseClasses, requiredLicenses } from "../license-classes";
+
+const cases: [string, string[]][] = [
+  ["C-20 HVAC Contractor License", ["C-20"]],
+  ["C 10 Electrical", ["C-10"]],
+  ["C10", ["C-10"]],
+  ["CSLB Class A General Contractor", ["A"]],
+  ["Class B-2", ["B-2"]],
+  ["B - General Building Contractor", ["B"]],
+  ["Class A or B license", ["A", "B"]],
+  ["Class A or C-12", ["A", "C-12"]],
+  ["Class C-10 or B", ["C-10", "B"]],
+  ["Professional Engineer (PE) License", ["PE"]],
+  ["PE", ["PE"]],
+  ["A", ["A"]],
+  // Must not be read as a contractor class.
+  ["8(a)", []],
+  ["SBA", []],
+  ["California Small Business", []],
+  ["A valid California Contractor License", []],
+  ["Class A CDL", []],
+  ["Class B Commercial Driver's License", []],
+  ["Architect License", []],
+  ["C-99", []],
+];
+
+for (const [text, expected] of cases) {
+  test(`parses "${text}"`, () => assert.deepEqual(parseLicenseClasses(text), expected));
+}
+
+test("requiredLicenses reads licenses_required", () => {
+  assert.deepEqual(
+    requiredLicenses({ licenses_required: ["C-20 HVAC Contractor License", "Class A"], certifications: ["8(a)"] }),
+    ["C-20", "A"],
+  );
+});
+
+test("requiredLicenses keeps either/or requirements as one entry", () => {
+  assert.deepEqual(requiredLicenses({ licenses_required: ["Class A or C-12"] }), ["A or C-12"]);
+});
+
+test("requiredLicenses falls back to certifications, but not for DIR", () => {
+  assert.deepEqual(requiredLicenses({ certifications: ["CSLB Class B", "DIR Registration"] }), ["B"]);
+  assert.equal(requiredLicenses({ certifications: ["DBE"] }), null);
+});

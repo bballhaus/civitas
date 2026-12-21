@@ -403,3 +403,15 @@ test("a partial set-aside leaves the rest open to anyone", () => {
   const rfp = makeRfp({ setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] });
   assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
 });
+
+// ---------------------------------------------------------------------------
+// License gate
+// ---------------------------------------------------------------------------
+
+test("license gate: either class satisfies an either/or requirement; PE holders pass", () => {
+  const holding = (licenseClass: string) => makeProfile({ licenses: [license(licenseClass)] });
+  const eitherOr = makeRfp({ licensesRequired: ["A or C-12"] });
+  assert.equal(matchV2(holding("C-12"), eitherOr).primeEligible, true);
+  assert.equal(matchV2(holding("C-20"), eitherOr).primeEligible, false);
+  assert.equal(matchV2(holding("PE"), makeRfp({ licensesRequired: ["PE"] })).primeEligible, true);
+});
