@@ -14,7 +14,7 @@ County rows are cross-posts; don't assume they are the county's full list.
 
 `run_site` (used by mode=all) closes bids that are missing from the latest pull.
 For that to be safe, `scrape` raises on any failed, empty or truncated response
-instead of returning a partial list.
+instead of returning a partial list, and reports bids it could not read.
 """
 
 from __future__ import annotations
@@ -100,16 +100,11 @@ def _procurement_type(raw_type: str, title: str) -> str:
 class LARampScraper(BaseScraper):
     """Reads all open RAMP bids from the LA open-data portal in one request."""
 
-    def __init__(
-        self,
-        site_config: SiteConfig,
-        batch_offset: int = 0,
-        batch_size: Optional[int] = None,
-    ):
+    def __init__(self, site_config: SiteConfig):
         super().__init__(site_config)
-        self.batch_offset = batch_offset
-        self.batch_size = batch_size
-        self.total_available: int = 0
+        # Bids that are still listed but missing a title or link. The runner
+        # keeps their last good record instead of closing them.
+        self.unreadable_event_ids: set[str] = set()
 
     def _fetch_rows(self, max_retries: int = 3) -> list[dict]:
         params = {"$limit": ROW_LIMIT, "$order": "rampid"}
@@ -141,10 +136,14 @@ class LARampScraper(BaseScraper):
         raw_title = _text(row, "title")
         url = str((row.get("url") or {}).get("url") or "").strip()
         department = _text(row, "department")
-        if not ramp_id or not raw_title or not url:
-            logger.warning(f"[{self.source_id}] Skipping incomplete row: {row}")
-            return None
+        if not ramp_id:
+            # Can't tell which bid this is, so we can't tell which ones are gone.
+            raise RuntimeError(f"RAMP row has no ID: {row}")
         if department in _SKIPPED_DEPARTMENTS or _CANCELLED_RE.match(raw_title):
+            return None
+        if not raw_title or not url:
+            logger.warning(f"[{self.source_id}] Skipping incomplete row: {row}")
+            self.unreadable_event_ids.add(ramp_id)
             return None
 
         title = _CLOSING_SUFFIX_RE.sub("", raw_title)
@@ -190,13 +189,7 @@ class LARampScraper(BaseScraper):
         if not events:
             raise RuntimeError(f"None of the {len(rows)} RAMP rows could be used")
 
-        self.total_available = len(events)
-        if self.batch_size is not None:
-            events = events[self.batch_offset:self.batch_offset + self.batch_size]
-        logger.info(
-            f"[{self.source_id}] Yielding {len(events)} of {self.total_available} bids "
-            f"({len(rows)} dataset rows)"
-        )
+        logger.info(f"[{self.source_id}] {len(events)} bids from {len(rows)} dataset rows")
         for event in events:
             yield event
 

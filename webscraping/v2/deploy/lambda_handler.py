@@ -480,6 +480,11 @@ def _handle_enrich_backfill(event, context):
 
 def _handle_single_site(site_id, event, context):
     """Scrape a single site with optional chained batching."""
+    # LA RAMP is one small request. Batches never close missing bids, so run it
+    # as a full scrape, which does.
+    if site_id == "la_ramp":
+        return _handle_multi_site([site_id], event, context)
+
     delay_before_start = event.get("delay_before_start", 0)
     if delay_before_start > 0:
         logger.info(f"Staggered start for {site_id}: sleeping {delay_before_start}s")

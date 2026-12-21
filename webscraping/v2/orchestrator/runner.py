@@ -298,6 +298,7 @@ def upload_manifest_cas(
     source_name: str,
     new_events: list[EnrichedEvent],
     close_missing: bool = False,
+    keep_event_ids: set[str] | None = None,
     max_retries: int = 6,
 ) -> None:
     """Apply `new_events` into the latest manifest atomically via S3 ETag CAS.
@@ -316,7 +317,8 @@ def upload_manifest_cas(
          carry forward bid_results / award when this run didn't capture them).
       3. If `close_missing`, mark anything in `existing` but not in
          `new_events` as closed — only used by full-sweep `merge_events`
-         callers, NOT by the per-batch path.
+         callers, NOT by the per-batch path. `keep_event_ids` (source event
+         IDs) are left as they were: still listed, but unreadable this run.
       4. PUT with `If-Match: <etag>` (or `If-None-Match: *` if creating new).
       5. On `PreconditionFailed`, exponential-backoff retry up to max_retries.
 
@@ -373,7 +375,7 @@ def upload_manifest_cas(
         # 3. Optional sweep-close of events absent from this run.
         if close_missing:
             for eid, evt in list(merged.items()):
-                if eid not in fresh_ids:
+                if eid not in fresh_ids and evt.source_event_id not in (keep_event_ids or ()):
                     evt.status = EventStatus.CLOSED
                     if not evt.closed_at:
                         evt.closed_at = now
@@ -687,10 +689,6 @@ async def run_site(
             from webscraping.v2.scrapers.bonfire import BonfireScraper
             scraper = BonfireScraper(config, batch_offset=batch_offset, batch_size=batch_size)
             natively_batched = True
-        elif batch_size is not None and site_id == "la_ramp":
-            from webscraping.v2.scrapers.la_ramp import LARampScraper
-            scraper = LARampScraper(config, batch_offset=batch_offset, batch_size=batch_size)
-            natively_batched = True
         elif batch_size is not None and site_id.startswith("sam_gov"):
             from webscraping.v2.scrapers.sam_gov import SAMGovScraper
             scraper = SAMGovScraper(
@@ -764,6 +762,7 @@ async def run_site(
             upload_manifest_cas(
                 s3, config.site_id, config.name, enriched_events,
                 close_missing=batch_size is None,
+                keep_event_ids=getattr(scraper, "unreadable_event_ids", None),
             )
 
             # Re-load post-CAS to get the truthy merged view for downstream
@@ -832,11 +831,6 @@ async def run_site_batch(
     elif site_id.startswith("bonfire_"):
         from webscraping.v2.scrapers.bonfire import BonfireScraper
         scraper = BonfireScraper(
-            config, batch_offset=batch_offset, batch_size=batch_size
-        )
-    elif site_id == "la_ramp":
-        from webscraping.v2.scrapers.la_ramp import LARampScraper
-        scraper = LARampScraper(
             config, batch_offset=batch_offset, batch_size=batch_size
         )
     elif site_id.startswith("sam_gov"):
