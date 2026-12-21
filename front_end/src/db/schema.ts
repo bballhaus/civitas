@@ -391,6 +391,76 @@ export const matchState = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Match learning log (docs/Matching-Finetuning.md § 3). Append-only: rows are
+// inserted by lib/match-learning-log.ts and never updated. Impressions hold
+// the features (per-category scores the user was shown); outcomes hold the
+// labels (what the user then did).
+// ---------------------------------------------------------------------------
+
+export const matchImpressions = pgTable(
+  "match_impressions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    rfpId: text("rfp_id").notNull(),
+    rfpSource: text("rfp_source").notNull(),
+    // Copied from rfp_cache so "saw it, never acted before the deadline" can
+    // be derived at training time without a daily sweep.
+    rfpDeadline: timestamp("rfp_deadline", { withTimezone: true }),
+    shownAt: timestamp("shown_at", { withTimezone: true }).notNull().defaultNow(),
+    surface: text("surface").notNull(), // ImpressionSurface in lib/match-learning-log.ts
+    position: integer("position"), // 1 = top of the list; null on 'detail'
+    scoreTotal: real("score_total").notNull(), // 0-100, as displayed
+    tier: text("tier").notNull(),
+    // Category scores, 0..1. null = unknown, which the matcher drops from the
+    // weighted average. Do not coerce to 0.
+    scoreCapability: real("score_capability"),
+    scoreSpecialty: real("score_specialty"),
+    scoreScope: real("score_scope"),
+    scoreComplexity: real("score_complexity"),
+    scoreAgency: real("score_agency"),
+    scoreLocation: real("score_location"),
+    scoreDuration: real("score_duration"),
+    softBonus: real("soft_bonus").notNull(), // added after the weighted average
+    gatesPassed: boolean("gates_passed").notNull(), // false → scoreTotal is 0
+    subScore: real("sub_score").notNull(),
+    weightsVersion: text("weights_version").notNull(),
+    modelVersion: text("model_version").notNull(),
+    // Reserved for the randomized exploration slot (§ 5.3); always false today.
+    isExploration: boolean("is_exploration").notNull().default(false),
+    dataQuality: text("data_quality").notNull(),
+  },
+  (t) => [
+    index("idx_match_impressions_user_rfp").on(t.userId, t.rfpId, t.shownAt),
+    index("idx_match_impressions_shown_at").on(t.shownAt),
+  ],
+);
+
+export const matchOutcomes = pgTable(
+  "match_outcomes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // null when the user acted on an RFP we have no logged impression for.
+    impressionId: uuid("impression_id").references(() => matchImpressions.id, {
+      onDelete: "set null",
+    }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    rfpId: text("rfp_id").notNull(),
+    outcome: text("outcome").notNull(), // MatchOutcome in lib/match-learning-log.ts
+    outcomeAt: timestamp("outcome_at", { withTimezone: true }).notNull().defaultNow(),
+    reason: text("reason"),
+  },
+  (t) => [
+    index("idx_match_outcomes_impression").on(t.impressionId),
+    index("idx_match_outcomes_user_rfp").on(t.userId, t.rfpId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // RFP tasks — per (user, RFP) checklist for the bidding tracker.
 // On first save of an RFP, a default 7-item template is seeded (is_custom=false);
 // users can add/edit/delete any items afterward.
