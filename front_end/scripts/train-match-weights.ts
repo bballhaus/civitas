@@ -11,8 +11,8 @@
 
 import { resolve } from "path";
 import { config } from "dotenv";
-import { evaluate, fitWeights, priorPosterior, summarizeWeights } from "../src/lib/match-weight-model";
-import { loadChoices, savePosterior, seededRandom } from "../src/lib/match-weight-posterior";
+import { buildChoices, evaluate, fitWeights, priorPosterior, splitByTime, summarizeWeights } from "../src/lib/match-weight-model";
+import { loadTrainingData, savePosterior, seededRandom } from "../src/lib/match-weight-posterior";
 
 // Same database as db:migrate. The client connects on first query, not on import.
 config({ path: resolve(process.cwd(), ".env.local") });
@@ -29,7 +29,8 @@ async function main() {
     .flatMap((a) => a.slice("--exclude=".length).split(","))
     .filter(Boolean);
 
-  const choices = await loadChoices(exclude);
+  const { impressions, outcomes } = await loadTrainingData(exclude);
+  const choices = buildChoices(impressions, outcomes);
   const perUser = new Map<string, number>();
   for (const c of choices) perUser.set(c.userId, (perUser.get(c.userId) ?? 0) + 1);
   console.log(`${choices.length} choices from ${perUser.size} users`);
@@ -49,14 +50,12 @@ async function main() {
     })),
   );
 
-  // Fit on the first 80%, test on the most recent 20%. The baseline keeps the
+  // Fit on the first 80%, test on later visits. The baseline keeps the
   // current weights but still learns scale and attention, so only the weights differ.
-  const cut = Math.floor(choices.length * 0.8);
-  const test = choices.slice(cut);
+  const { train, test } = splitByTime(impressions, outcomes);
   if (test.length < MIN_TEST_CHOICES) {
     console.log(`Not enough data to compare against the current weights (${test.length} test choices, need ${MIN_TEST_CHOICES}).`);
   } else {
-    const train = choices.slice(0, cut);
     const learned = evaluate(fitWeights(train).mean, test);
     const current = evaluate(fitWeights(train, priorPosterior(1e-4)).mean, test);
     console.log(`Held-out log loss: learned ${learned.logLoss.toFixed(3)}, current ${current.logLoss.toFixed(3)} (lower is better)`);

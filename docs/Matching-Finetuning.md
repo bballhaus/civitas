@@ -52,7 +52,7 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 - **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
 - **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Reason edits and undos keep the link of the action they revise, even if the user has switched tracks. Null if there is no impression.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
-- **`visit_id`** groups the cards seen in one visit to the list page. Cards sharing it were on offer together. Null on detail views and on rows from before the column existed.
+- **`visit_id`** groups the cards seen in one visit to the list page under one set of filters and sort. Changing either starts a new one. Cards sharing it were on offer together. Null on detail views and on rows from before the column existed.
 - **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
 
 ### 3.1 Match impression log
@@ -148,10 +148,10 @@ A Bayesian choice model, [match-weight-model.ts](../front_end/src/lib/match-weig
 
 - **Choices, not yes/no labels.** Each list visit is a choice set: given the cards seen together, how likely was this one to be picked? Utility is `scale × match score − attention × ln(position)`, using the matcher's own weighted average, so unknown categories drop out the same way and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out. Position bias (§ 5.2) is learned alongside.
 - **The hand-tuned weights are the prior.** Each weight is assumed to be within about 2.5x of its current value until the data says otherwise. The result is a mean and covariance, not just a point estimate.
-- **Labels** use the user's final word on an RFP. Saves, bids and good ratings are picks; a bad rating is the same model in reverse, the worst of the visit. Withdrawn, conflicting and `no_bid` actions are ignored. Other cards the user acted on are not counted as passed over. A visit with no action says nothing.
+- **Labels** use the user's final word on an RFP. Saves, bids and good ratings are picks; a bad rating is the same model in reverse, the worst of the visit. Withdrawn, conflicting and `no_bid` actions are ignored. Only cards seen before the pick count as passed over, and none the user acted on. A visit with no action says nothing.
 - **Only prime list visits** with a `visit_id` and the current `MODEL_VERSION` are used. Actions on RFPs reached some other way have no alternatives to compare with.
 
-Run `npm run weights:train` for a report: learned weights, 90% intervals, and a held-out comparison with the current weights. `--exclude=<user ids>` leaves out team accounts. `--save` stores the posterior in `match_weight_posteriors`, which only affects exploration. Scores change only when someone edits `WEIGHTS`. Nothing runs on a schedule.
+Run `npm run weights:train` for a report: learned weights, 90% intervals, and a comparison with the current weights on later visits, trained only on what had happened by the cutoff. `--exclude=<user ids>` leaves out team accounts. `--save` stores the posterior in `match_weight_posteriors`, which only affects exploration. Scores change only when someone edits `WEIGHTS`. Nothing runs on a schedule.
 
 **How much data it needs.** `npm run weights:simulate` tests the model on made-up users with known preferences. About 18% of the total weight starts in the wrong category. That falls to roughly 12% after 200 picks and 10% after 400-500. Below about 100 picks, learned weights beat the current ones only about half the time, so don't promote them. The 90% intervals cover the truth about 85% of the time on ranked lists, so read them as slightly too narrow.
 

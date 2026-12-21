@@ -431,8 +431,8 @@ export const matchImpressions = pgTable(
     // Placed by lib/match-exploration.ts, not by score_total (§ 5.3).
     isExploration: boolean("is_exploration").notNull().default(false),
     dataQuality: text("data_quality").notNull(),
-    // One visit to the list page. Cards sharing it were on offer together, which
-    // is what the choice model compares. null on 'detail' and on older rows.
+    // One visit to the list page under one set of filters. Cards sharing it were
+    // on offer together, which is what the choice model compares. null on 'detail' and on older rows.
     visitId: uuid("visit_id"),
   },
   (t) => [

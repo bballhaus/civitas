@@ -250,7 +250,7 @@ type Label = { impressionId: string | null; at: Date; weight: number };
 
 /**
  * Build choice sets. The alternatives to a pick are the cards seen in the same
- * visit that the user hadn't acted on, then or earlier. A user's final word on
+ * visit up to that moment that the user never acted on, there or earlier. A user's final word on
  * an RFP counts; one they withdrew, or that conflicts (saved but rated bad),
  * gives no choice.
  */
@@ -258,10 +258,11 @@ export function buildChoices(impressions: ImpressionRow[], outcomes: OutcomeRow[
   const key = (r: { userId: string; rfpId: string }) => JSON.stringify([r.userId, r.rfpId]);
   const byId = new Map(impressions.map((i) => [i.id, i]));
 
-  const visits = new Map<string, Map<string, ImpressionRow>>();
+  const visits = new Map<string, ImpressionRow[]>();
   for (const i of [...impressions].sort((a, b) => +a.shownAt - +b.shownAt)) {
-    const visit = visits.get(i.visitId) ?? new Map<string, ImpressionRow>();
-    visits.set(i.visitId, visit.set(i.rfpId, i)); // a rescored card replaces the old one
+    const visit = visits.get(i.visitId);
+    if (visit) visit.push(i);
+    else visits.set(i.visitId, [i]);
   }
 
   const history = new Map<string, OutcomeRow[]>();
@@ -286,9 +287,12 @@ export function buildChoices(impressions: ImpressionRow[], outcomes: OutcomeRow[
     const picked = label?.impressionId ? byId.get(label.impressionId) : undefined;
     if (!label || !picked) continue;
 
-    const others = [...visits.get(picked.visitId)!.values()].filter(
-      (i) => i.rfpId !== picked.rfpId && !actedOn(i),
+    // What was on offer when they picked: not cards they scrolled to later, and
+    // for a rescored card, the version showing at the time.
+    const seen = new Map(
+      visits.get(picked.visitId)!.filter((i) => i.shownAt <= label.at).map((i) => [i.rfpId, i]),
     );
+    const others = [...seen.values()].filter((i) => i.rfpId !== picked.rfpId && !actedOn(i));
     if (others.length === 0) continue;
     choices.push({
       userId: picked.userId,
@@ -300,6 +304,28 @@ export function buildChoices(impressions: ImpressionRow[], outcomes: OutcomeRow[
     });
   }
   return choices.sort((a, b) => +a.at - +b.at);
+}
+
+/**
+ * Split into an earlier training set and a later test set. Training sees only
+ * what had happened by the cutoff, so a later bid or undo can't change it, and
+ * a visit is never on both sides.
+ */
+export function splitByTime(
+  impressions: ImpressionRow[],
+  outcomes: OutcomeRow[],
+  trainShare = 0.8,
+): { train: Choice[]; test: Choice[] } {
+  const all = buildChoices(impressions, outcomes);
+  if (all.length === 0) return { train: [], test: [] };
+  const cutoff = all[Math.min(Math.floor(all.length * trainShare), all.length - 1)].at;
+
+  const early = impressions.filter((i) => i.shownAt < cutoff);
+  const earlyVisits = new Set(early.map((i) => i.visitId));
+  return {
+    train: buildChoices(early, outcomes.filter((o) => o.outcomeAt < cutoff)),
+    test: buildChoices(impressions.filter((i) => !earlyVisits.has(i.visitId)), outcomes),
+  };
 }
 
 function finalLabels(events: OutcomeRow[]): Record<"status" | "up" | "down", Label | null> {

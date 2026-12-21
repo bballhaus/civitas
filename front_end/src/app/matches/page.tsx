@@ -30,6 +30,7 @@ import {
   FilterPanel,
   applyFilters,
   computeFacets,
+  serializeFilters,
   useFilterState,
 } from "./FilterPanel";
 
@@ -207,6 +208,9 @@ function MatchesPageInner() {
       byPrimeScore ? (data?.exploreEvery ?? 0) : 0,
     );
   }, [data, filters]);
+
+  // Cards seen under different filters or sorts were not on offer together.
+  const view = useMemo(() => serializeFilters(filters).toString(), [filters]);
 
   // Render in pages; a full catalog is several hundred cards. The count resets
   // whenever the filters change.
@@ -406,6 +410,7 @@ function MatchesPageInner() {
                 key={m.rfpId}
                 m={m}
                 position={idx}
+                view={view}
                 exploration={explored.has(m.rfpId)}
                 subMode={filters.eligibility === "sub" || filters.sortBy === "subScore"}
                 onUpdateItem={(rfpId, patch) =>
@@ -446,12 +451,14 @@ function MatchesPageInner() {
 function MatchCard({
   m,
   position,
+  view,
   exploration,
   subMode,
   onUpdateItem,
 }: {
   m: MatchListItem;
   position: number;
+  view: string;
   exploration: boolean;
   subMode: boolean;
   onUpdateItem: (rfpId: string, patch: Partial<MatchListItem>) => void;
@@ -541,8 +548,8 @@ function MatchCard({
   const surface = subMode ? "matches_sub" : "matches";
   useEffect(() => {
     if (!cardRef.current) return;
-    return observeImpression(cardRef.current, { surface, rfpId, resultKey, position: position + 1, exploration });
-  }, [surface, rfpId, resultKey, position, exploration]);
+    return observeImpression(cardRef.current, { view, surface, rfpId, resultKey, position: position + 1, exploration });
+  }, [view, surface, rfpId, resultKey, position, exploration]);
 
   return (
     <div

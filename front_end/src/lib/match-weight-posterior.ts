@@ -7,18 +7,21 @@ import { db } from "@/db/client";
 import { matchImpressions, matchOutcomes, matchWeightPosteriors } from "@/db/schema";
 import {
   CATEGORIES,
-  buildChoices,
   priorPosterior,
   sampleParams,
   scoreUnder,
   weightsFrom,
   type Choice,
+  type ImpressionRow,
+  type OutcomeRow,
   type Posterior,
 } from "@/lib/match-weight-model";
 import { MODEL_VERSION, type MatchResult } from "@/lib/matching-v2";
 
-/** Choices from the prime list, for the current scorers. */
-export async function loadChoices(excludeUserIds: string[] = []): Promise<Choice[]> {
+/** Prime list impressions for the current scorers, and what those users did. */
+export async function loadTrainingData(
+  excludeUserIds: string[] = [],
+): Promise<{ impressions: ImpressionRow[]; outcomes: OutcomeRow[] }> {
   const t = matchImpressions;
   const rows = await db
     .select()
@@ -33,13 +36,13 @@ export async function loadChoices(excludeUserIds: string[] = []): Promise<Choice
         excludeUserIds.length > 0 ? notInArray(t.userId, excludeUserIds) : undefined,
       ),
     );
-  if (rows.length === 0) return [];
+  if (rows.length === 0) return { impressions: [], outcomes: [] };
   const outcomes = await db
     .select()
     .from(matchOutcomes)
     .where(inArray(matchOutcomes.userId, [...new Set(rows.map((r) => r.userId))]));
-  return buildChoices(
-    rows.map((r) => ({
+  return {
+    impressions: rows.map((r) => ({
       id: r.id,
       userId: r.userId,
       rfpId: r.rfpId,
@@ -59,7 +62,7 @@ export async function loadChoices(excludeUserIds: string[] = []): Promise<Choice
       ],
     })),
     outcomes,
-  );
+  };
 }
 
 export async function savePosterior(p: Posterior, choices: Choice[]): Promise<void> {

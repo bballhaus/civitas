@@ -8,6 +8,7 @@ import {
   priorPosterior,
   sampleParams,
   scoreUnder,
+  splitByTime,
   weightsFrom,
   type Choice,
   type ImpressionRow,
@@ -121,6 +122,39 @@ test("a save is a choice over the untouched cards from the same visit", () => {
   assert.equal(c.chosen, 0);
   assert.equal(c.liked, true);
   assert.equal(c.weight, 0.5);
+});
+
+test("cards first seen after the pick aren't alternatives", () => {
+  const rows = [...visit, shown("v1", "d", 5, 4)];
+  const cs = buildChoices(rows, [did("a", "saved", 1, "v1-a")]);
+  assert.deepEqual(cs.map(positions), [[1, 2, 3]]);
+});
+
+test("a card rescored after the pick counts as it was at the time", () => {
+  const rescored = { ...shown("v1", "b", 5, 7), id: "v1-b-later" };
+  const cs = buildChoices([...visit, rescored], [did("a", "saved", 1, "v1-a")]);
+  assert.deepEqual(cs.map(positions), [[1, 2, 3]]);
+});
+
+test("the time split hides later actions and keeps visits whole", () => {
+  const rows = [0, 10, 20, 30, 40].flatMap((minute, v) =>
+    ["a", "b", "c"].map((r, i) => shown(`w${v}`, `${r}${v}`, minute, i + 1)),
+  );
+  const saves = [0, 1, 2, 3, 4].map((v) => did(`a${v}`, "saved", v * 10 + 1, `w${v}-a${v}`));
+  const later = [
+    did("a0", "applied", 50, "w0-a0"), // after the cutoff: must not strengthen the save
+    did("a1", "status_cleared", 51, "w1-a1"), // must not remove it
+    did("b3", "saved", 52, "w3-b3"), // same visit as an earlier pick
+  ];
+  const { train, test: held } = splitByTime(rows, [...saves, ...later], 0.6);
+  const cutoff = at(41); // 4th of the 5 remaining choices
+  assert.deepEqual(train.map((c) => +c.at), [1, 11, 21, 31].map((m) => +at(m)));
+  assert.ok(train.every((c) => c.at < cutoff && c.weight === 0.5));
+  // The visit under way at the cutoff started earlier, so it isn't tested on.
+  assert.deepEqual(held, []);
+  const next = [shown("w5", "x", 60, 1), shown("w5", "y", 60, 2)];
+  const more = splitByTime([...rows, ...next], [...saves, ...later, did("x", "saved", 61, "w5-x")], 0.6);
+  assert.deepEqual(more.test.map((c) => +c.at), [+at(61)]);
 });
 
 test("two saves in a visit don't count against each other", () => {
