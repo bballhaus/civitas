@@ -3140,7 +3140,7 @@ class TestSingleSiteChain:
     def _event(self, site_id="planetbids_san_diego", size=5, **extra):
         return {"site_id": site_id, "batch_offset": 0, "batch_size": size, **extra}
 
-    @pytest.mark.parametrize("total,runs", [(0, 1), (3, 1), (5, 1), (7, 2), (36, 8)])
+    @pytest.mark.parametrize("total,runs", [(3, 1), (5, 1), (7, 2), (36, 8)])
     def test_runs_match_the_listing(self, total, runs):
         offsets = self._run_chain(self._portal(total), self._event())
         assert offsets == [i * 5 for i in range(runs)]
@@ -3148,6 +3148,14 @@ class TestSingleSiteChain:
     def test_cal_eprocure_covers_every_event(self):
         offsets = self._run_chain(self._portal(530), self._event("caleprocure", 15))
         assert offsets == list(range(0, 530, 15))
+
+    def test_empty_portal_is_checked_twice(self):
+        assert self._run_chain(self._portal(0), self._event()) == [0, 5]
+
+    def test_first_listing_that_does_not_load_is_not_the_end(self):
+        scrape = lambda o, s: (0, 0) if o == 0 else (min(s, 40 - o), 40)
+        offsets = self._run_chain(scrape, self._event("caleprocure", 15))
+        assert offsets == [0, 15, 30]
 
     def test_partly_failed_batch_does_not_shift_the_next_one(self):
         offsets = self._run_chain(lambda o, s: (3, 20), self._event())
@@ -3187,8 +3195,11 @@ class TestSingleSiteChain:
         offsets = self._run_chain(self._portal(100), self._event(expected_total=10))
         assert offsets == [0, 5]
 
-    def _slow_batch(self, event, fail=False):
-        """Run one batch that outlasts its handover time."""
+    def _slow_batch(self, event, fail=False, early=1):
+        """Run one batch that outlasts its handover time.
+
+        `early` is how many batches it should start before it ends.
+        """
         import asyncio
         import time
         import unittest.mock as mock
@@ -3215,7 +3226,7 @@ class TestSingleSiteChain:
                     event, self._Context(lambda_handler.CHAIN_HANDOVER_SECONDS + 0.05))
         finally:
             loop.close()
-        assert len(fired_while_running) == 1  # not just once the batch ended
+        assert len(fired_while_running) == early
         return fired
 
     @pytest.mark.parametrize("fail", [False, True])
@@ -3224,3 +3235,12 @@ class TestSingleSiteChain:
         assert [p["batch_offset"] for p in fired] == [5]
         assert fired[0]["expected_total"] == 50
         assert fired[0]["failed_batches"] == 1
+
+    def test_second_slow_batch_still_continues_if_it_succeeds(self):
+        event = self._event(expected_total=50, failed_batches=1)
+        fired = self._slow_batch(event, early=0)
+        assert [(p["batch_offset"], p["failed_batches"]) for p in fired] == [(5, 0)]
+
+    def test_second_slow_batch_ends_the_chain_if_it_fails(self):
+        event = self._event(expected_total=50, failed_batches=1)
+        assert self._slow_batch(event, fail=True, early=0) == []

@@ -534,20 +534,24 @@ def _handle_single_site(site_id, event, context):
     chain = {"attempted": False, "continues": False, "error": None}
 
     def chain_next(total, failures):
-        """Start the next batch if there is one. Only the first call counts."""
+        """Start the next batch, at most once, if there is one.
+
+        Being refused doesn't use up the attempt, so a slow batch that goes on
+        to succeed can still continue the chain.
+        """
         with chain_lock:
             if chain["attempted"]:
                 return
-            chain["attempted"] = True
             limit = _max_events_for(site_id) if total is None else total
             if next_offset >= limit:
                 return
             if failures >= MAX_FAILED_BATCHES:
                 logger.warning(
                     f"Stopping {site_id} at offset {batch_offset}: "
-                    f"{failures} batches in a row returned nothing"
+                    f"{failures} batches in a row failed, timed out or returned nothing"
                 )
                 return
+            chain["attempted"] = True
             try:
                 _invoke_async(context, {
                     "site_id": site_id,
@@ -605,7 +609,9 @@ def _handle_single_site(site_id, event, context):
 
     events_scraped = result.get("events_scraped", 0)
     total_events = result.get("total_events", 0)
-    if expected_total is None:
+    # Zero can mean the listing didn't load, so leave the total unknown and let
+    # the next batch try.
+    if expected_total is None and total_events > 0:
         expected_total = min(total_events, _max_events_for(site_id))
 
     logger.info(

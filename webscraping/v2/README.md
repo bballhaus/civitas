@@ -137,7 +137,8 @@ Batches run one at a time per portal. The first batch learns how many events
 the portal has and passes it on as `expected_total`; each batch starts the next
 only if events remain. A batch that errors or returns nothing doesn't end the
 chain, but two in a row do, so a blocked portal isn't retried for its whole
-listing. If a batch is about to hit the Lambda timeout, it hands over to the
+listing. A total of zero counts as unknown, since the page may not have loaded, so
+an empty portal takes two runs. If a batch is about to hit the Lambda timeout, it hands over to the
 next one 30 seconds before.
 
 Keep the Lambda's reserved concurrency at 10. Without it, `mode=all` can use the
