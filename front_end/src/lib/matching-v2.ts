@@ -29,7 +29,11 @@ import {
   parseCertifications,
   type RequirementStatus,
 } from "@/lib/certifications";
-import { parseLicenseClasses } from "@/lib/license-classes";
+import {
+  parseLicenseClasses,
+  rawLicenseRequirements,
+  requiredLicenses,
+} from "@/lib/license-classes";
 import type { FullProfile } from "@/db/queries/profile";
 import { isWithinHardWorkAreas, matchWorkAreas } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
@@ -117,7 +121,7 @@ export interface MatchResult {
   };
   // Aggregate disqualifier reasons surfaced when primeEligible=false.
   gateFailures: string[];
-  // Certification requirements we couldn't interpret; the user should check
+  // License and certification requirements we couldn't interpret; the user should check
   // them. Absent on results cached before this field existed.
   requirementsToCheck?: string[];
 }
@@ -203,9 +207,13 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   const failures: string[] = [];
 
   // License class
-  if (rfp.licensesRequired && rfp.licensesRequired.length > 0) {
+  // Rows synced before licenses_required was read only have it in raw.
+  const licenses = rfp.licensesRequired?.length
+    ? rfp.licensesRequired
+    : requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) });
+  if (licenses && licenses.length > 0) {
     const heldClasses = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
-    const missing = rfp.licensesRequired.filter((req) => {
+    const missing = licenses.filter((req) => {
       // More than one class in an entry means any of them qualifies.
       const accepted = parseLicenseClasses(req);
       return accepted.length > 0 && !accepted.some((c) => heldClasses.has(c));
@@ -278,7 +286,7 @@ function setAsideStatus(rfp: RfpCacheRow, held: Set<string>): RequirementStatus 
   return statuses.includes("missing") ? "missing" : "unrecognized";
 }
 
-// Requirements we couldn't match to a known certification. They don't affect
+// Requirements we couldn't match to a known license or certification. They don't affect
 // the score; the user decides whether they apply.
 function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string[] {
   const held = heldCertifications(profile);
@@ -287,7 +295,10 @@ function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string
   );
   const setAsides =
     setAsideStatus(rfp, held) === "unrecognized" ? (rfp.setAsideLockout ?? []) : [];
-  return [...new Set([...certs, ...setAsides])];
+  const licenses = rawLicenseRequirements(rfp.raw).filter(
+    (req) => parseLicenseClasses(req).length === 0,
+  );
+  return [...new Set([...licenses, ...certs, ...setAsides])];
 }
 
 // ---------------------------------------------------------------------------

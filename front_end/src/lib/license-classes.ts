@@ -61,6 +61,12 @@ export function parseLicenseClasses(text: string): string[] {
   return [...new Set(found.map((f) => f.cls))].filter((c) => KNOWN.has(c));
 }
 
+/** The license wording as the RFP states it, from the raw scraped event. */
+export function rawLicenseRequirements(raw: unknown): string[] {
+  const list = (raw as { licenses_required?: unknown } | null | undefined)?.licenses_required;
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
+}
+
 /**
  * Requirements to store in rfp_cache.licenses_required. Each entry must be
  * met; an entry like "A or C-12" is met by holding either one.

@@ -429,3 +429,14 @@ test("an unrecognized requirement is flagged without blocking prime", () => {
   assert.equal(onlyUnknown.primeEligible, true);
   assert.deepEqual(onlyUnknown.requirementsToCheck, ["Coastal vendors"]);
 });
+
+test("license wording kept only in raw still gates and flags", () => {
+  const rfp = makeRfp({
+    licensesRequired: null,
+    raw: { licenses_required: ["CSLB A License (General Engineering)", "Architect License"] },
+  });
+  const without = matchV2(makeProfile(), rfp);
+  assert.deepEqual(without.gateFailures, ["Missing license class: A"]);
+  assert.deepEqual(without.requirementsToCheck, ["Architect License"]);
+  assert.equal(matchV2(makeProfile({ licenses: [license("A")] }), rfp).primeEligible, true);
+});

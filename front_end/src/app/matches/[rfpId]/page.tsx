@@ -940,9 +940,45 @@ export default function RfpDetailPage() {
           )}
         </section>
 
+        {/* Always visible: these decide whether the vendor can bid at all. */}
+        <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+            Licenses and certifications
+          </h2>
+          {data.rfp.licensesRequired.length + data.rfp.certificationsRequired.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-600">
+              We didn&apos;t find any in this RFP. Check the original documents before you bid.
+            </p>
+          ) : (
+            <dl className="mt-3 space-y-3 text-sm">
+              {(
+                [
+                  ["Licenses", data.rfp.licensesRequired],
+                  ["Certifications", data.rfp.certificationsRequired],
+                ] as const
+              ).map(([label, items]) => (
+                <div key={label}>
+                  <dt className="font-semibold text-slate-700">{label}</dt>
+                  <dd className="mt-1 text-slate-600">
+                    {items.length === 0 ? (
+                      "None found"
+                    ) : (
+                      <ul className="list-disc pl-5 space-y-0.5">
+                        {[...new Set(items)].map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </section>
+
         {/* About this RFP — Claude-generated structured requirements summary
             plus the structured key-requirements fields (deliverables,
-            licenses, NAICS, set-asides, evaluation criteria, etc.) extracted
+            NAICS, set-asides, evaluation criteria, etc.) extracted
             from the RFP PDFs. One collapsible covering all of it. */}
         <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
           <button
@@ -968,15 +1004,11 @@ export default function RfpDetailPage() {
             // chip form is scannable in a way prose isn't.
             const hasClearances = data.rfp.clearancesRequired.length > 0;
             const hasSetAsides = data.rfp.setAsideTypes.length > 0;
-            const hasLicenses = data.rfp.licensesRequired.length > 0;
             const hasNaics = data.rfp.naicsCodes.length > 0;
-            const hasCerts = data.rfp.certificationsRequired.length > 0;
             const anyKeyRequirement =
               hasClearances ||
               hasSetAsides ||
-              hasLicenses ||
-              hasNaics ||
-              hasCerts;
+              hasNaics;
             return (
               <div className="mt-3">
                 {requirementsSummaryLoading && !requirementsSummary ? (
@@ -1013,36 +1045,6 @@ export default function RfpDetailPage() {
                               className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
                             >
                               {n}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {hasCerts && (
-                      <div>
-                        <h4 className="font-semibold text-slate-700 mb-1.5">Certifications</h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {data.rfp.certificationsRequired.map((c, i) => (
-                            <span
-                              key={i}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-50 text-blue-700 border border-blue-100"
-                            >
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {hasLicenses && (
-                      <div>
-                        <h4 className="font-semibold text-slate-700 mb-1.5">Licenses</h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {data.rfp.licensesRequired.map((l, i) => (
-                            <span
-                              key={i}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100"
-                            >
-                              {l}
                             </span>
                           ))}
                         </div>
