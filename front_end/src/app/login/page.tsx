@@ -111,9 +111,8 @@ export default function LoginPage() {
       <MeshBackground />
       <div className="relative w-full max-w-md">
         <div className="mb-8 text-center">
-          <div className="flex items-center justify-center gap-3 mr-5">
-            <img src="/logo.png" alt="Civitas logo" className="h-16 w-16 mix-blend-multiply" />
-            <span className="text-4xl font-extrabold tracking-tight text-slate-900">Civitas</span>
+          <div className="flex items-center justify-center">
+            <img src="/logo-full.png" alt="Civitas" className="h-20 w-auto" />
           </div>
           <p className="text-slate-500 text-sm mt-2">AI-powered government contract matching</p>
         </div>

@@ -121,10 +121,7 @@ export function AppHeader() {
           className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0 group"
           aria-label="Civitas Home"
         >
-          <img src="/logo.png" alt="" className="h-8 w-8 sm:h-10 sm:w-10 transition-transform group-hover:scale-105 shrink-0" />
-          <span className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 truncate">
-            Civitas
-          </span>
+          <img src="/logo-full.png" alt="Civitas" className="h-8 sm:h-10 w-auto transition-transform group-hover:scale-105 shrink-0" />
         </a>
 
         {/* Navigation tabs — icon-only on mobile to prevent overflow */}
