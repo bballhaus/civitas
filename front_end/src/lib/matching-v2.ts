@@ -355,7 +355,8 @@ function canonicalizeCert(s: string): string | null {
     iso_9001: "iso_9001",
     iso_9001_2015: "iso_9001",
   };
-  return aliases[norm] ?? norm;
+  // Same names set-asides use, so the IDs picked at onboarding match.
+  return aliases[norm] ?? federalProgram(s) ?? norm;
 }
 
 // ---------------------------------------------------------------------------

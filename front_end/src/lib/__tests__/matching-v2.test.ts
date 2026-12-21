@@ -423,3 +423,13 @@ test("a NAICS code outside the catalog doesn't rule vendors out", () => {
   assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "238210"] })).primeEligible, true);
   assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "561720"] })).primeEligible, false);
 });
+
+test("certifications picked from the list match spelled-out requirements", () => {
+  const eligible = (id: string, required: string) =>
+    matchV2(makeProfile({ certifications: [cert(id)] }), makeRfp({ certificationsRequired: [required] })).primeEligible;
+  assert.equal(eligible("edwosb", "Economically Disadvantaged Women-Owned Small Business"), true);
+  assert.equal(eligible("vosb", "Veteran-Owned Small Business"), true);
+  assert.equal(eligible("sdvosb", "Service-Disabled Veteran-Owned Small Business"), true);
+  assert.equal(eligible("wosb", "Economically Disadvantaged Women-Owned Small Business"), false);
+  assert.equal(eligible("sb", "Veteran-Owned Small Business"), false);
+});
