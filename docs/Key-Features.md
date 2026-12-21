@@ -11,7 +11,7 @@ generation, legacy dashboard, v1 profile editor, v1 matcher), see
 
 ### What it does
 
-Users land on a list of California government RFPs scraped from 60+
+Users land on a list of California government RFPs scraped from 180+
 procurement portals, each scored 0-100 against their onboarded
 profile. Filter chips, sort, prime / sub eligibility, incumbent
 chips, and `data_quality` badges keep the noisy long-tail

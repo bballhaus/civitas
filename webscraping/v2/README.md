@@ -10,7 +10,7 @@ Sources fall into seven families:
 
 - **Cal eProcure** — 1 state-level portal (~530 active events). Full pipeline:
   inline PDF download → text extraction → LLM enrichment.
-- **PlanetBids** — 43 city/county portals. Per-portal vendor login provides
+- **PlanetBids** — 41 city/county portals. Per-portal vendor login provides
   market intel (prospective bidders / bid results / awards). Document downloads
   are gated per-agency by `vendor_registered` flag.
 - **BidSync / Periscope** — 15 CA agencies via one Advanced Search.
@@ -83,7 +83,7 @@ See [COVERAGE.md](COVERAGE.md) for the full field-by-field matrix. Quick read:
 | Source | Sites | Auth | PDFs | Market intel | Status |
 |---|---|---|---|---|---|
 | Cal eProcure | 1 | — | inline | — | active |
-| PlanetBids | 43 | shared cross-portal vendor login | gated; `vendor_registered=True` opens Documents tab (San Diego only today) | ✓ bidders / results / awards | active |
+| PlanetBids | 41 | shared cross-portal vendor login | gated; `vendor_registered=True` opens Documents tab (San Diego only today) | ✓ bidders / results / awards | active |
 | BidSync | 15 | none | n/a | — | active (metadata only) |
 | OpenGov | 9 code seeds + S3 dynamic registry | — | ✓ direct API + S3 mirror | — | active (direct JSON API) |
 | Bonfire | 16 verified CA portals + S3 dynamic registry | — | — (portal links) | — | active (direct JSON API) |
@@ -247,7 +247,7 @@ stored in AWS Secrets Manager at `civitas/scraping/planetbids` as JSON
 secret.
 
 The shared account is domain-scoped to `vendors.planetbids.com`, so one
-login covers all 43 portals. **Per-agency vendor registration** (which
+login covers all 41 portals. **Per-agency vendor registration** (which
 unlocks the Documents tab on a specific portal) is tracked separately
 via the `vendor_registered: True` flag in `PLANETBIDS_AGENCIES`. Today
 San Diego is the only flagged portal — see "Known Limitations" for the
@@ -472,5 +472,5 @@ Lambda invocation by `get_opengov_site_configs()`.
   Moving to Secrets Manager is on the TODO list.
 
 - **Single shared PlanetBids account = single point of failure.** All
-  43 portals depend on the same domain-scoped login. If any one portal
-  blocks the account, all 43 die at once.
+  41 portals depend on the same domain-scoped login. If any one portal
+  blocks the account, all 41 die at once.

@@ -2,7 +2,7 @@
 
 **Civitas** is a California government RFP matching platform that helps
 small / medium contractors discover compatible procurement opportunities
-without spending days clicking through 57+ portals. The system scrapes
+without spending days clicking through 180+ portals. The system scrapes
 those portals nightly, scores every RFP against the user's onboarded
 company profile, and surfaces a per-category breakdown that explains why
 each score is what it is.
@@ -41,9 +41,11 @@ The product surface today is four pages:
 - **[Matching Values](Matching-Values)** — The dimensions of fit the
   matcher should optimize for. Authored before v2; still the north
   star.
-- **[Matching Fine-Tuning](Matching-Finetuning)** — Plan for learning
-  the v2 dimension weights empirically from application behavior.
-  Logging infra not yet built; design only.
+- **[Matching Fine-Tuning](Matching-Finetuning)** — Learning the v2
+  dimension weights from application behavior. Impression and outcome
+  logging and the Bayesian choice model are built (`npm run
+  weights:train`); learned weights are not applied to scores
+  automatically.
 
 ### Operations
 
