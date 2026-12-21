@@ -2267,8 +2267,7 @@ function RFPDetailPanel({
                           onChange={(e) => setProposalFeedback(e.target.value)}
                           placeholder="e.g. Emphasize our cybersecurity experience..."
                           rows={2}
-                          className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#2563eb] focus:border-transparent resize-none"
-                          style={{ color: '#000000' }}
+                          className="w-full px-2.5 py-1.5 text-sm text-slate-900 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#2563eb] focus:border-transparent resize-none"
                         />
                       </div>
                       <button
@@ -2336,8 +2335,7 @@ function RFPDetailPanel({
                           onChange={(e) => setPlanFeedback(e.target.value)}
                           placeholder="e.g. Add more detail on timelines..."
                           rows={2}
-                          className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#2563eb] focus:border-transparent resize-none"
-                          style={{ color: '#000000' }}
+                          className="w-full px-2.5 py-1.5 text-sm text-slate-900 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#2563eb] focus:border-transparent resize-none"
                         />
                       </div>
                       <button
