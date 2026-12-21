@@ -13,13 +13,17 @@ const KNOWN = new Set<string>(LICENSE_CLASSES.map((l) => l.value));
 export function parseLicenseClasses(text: string): string[] {
   // Quotes only get in the way: Class "A", Contractor's.
   const s = text.toUpperCase().replace(/["'“”‘’]/g, "").trim();
-  if (KNOWN.has(s)) return [s];
+  // Entries requiredLicenses wrote: "A" or "A or C-12".
+  const stored = s.split(" OR ").map((c) => c.trim());
+  if (stored.every((c) => KNOWN.has(c))) return [...new Set(stored)];
 
   const found: { at: number; cls: string }[] = [];
 
   for (const m of s.matchAll(/\bC[-\s]?0?(\d{1,2})\b/g)) {
     found.push({ at: m.index, cls: `C-${m[1]}` });
   }
+
+  for (const m of s.matchAll(/\bB-2\b/g)) found.push({ at: m.index, cls: "B-2" });
 
   // "Class A" / "Class B" are also commercial driver's licenses.
   if (!/\bCDL\b|\bDRIVER/.test(s)) {
@@ -71,8 +75,18 @@ export function requiredLicenses(event: {
 }): string[] | null {
   const out = new Set<string>();
   const add = (text: string, classes: string[]) => {
-    if (classes.length > 1 && /\bOR\b/i.test(text)) out.add(classes.join(" or "));
-    else classes.forEach((c) => out.add(c));
+    if (classes.length < 2 || !/\bor\b/i.test(text)) {
+      classes.forEach((c) => out.add(c));
+      return;
+    }
+    // "(C-10 or C-20) and C-36": each side of the "and" must be met.
+    const groups = text
+      .split(/\band\b/i)
+      .map((part) => parseLicenseClasses(part.replace(/[()]/g, " ")).filter((c) => classes.includes(c)))
+      .filter((g) => g.length > 0);
+    const covered = new Set(groups.flat());
+    if (classes.every((c) => covered.has(c))) groups.forEach((g) => out.add(g.join(" or ")));
+    else out.add(classes.join(" or "));
   };
   for (const text of event.licenses_required ?? []) add(text, parseLicenseClasses(text));
   // Manifests from before licenses_required existed mixed licenses into
