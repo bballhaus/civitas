@@ -74,9 +74,11 @@ Full forgot-password flow with token-based reset:
   `RESEND_API_KEY` / `CIVITAS_FROM_EMAIL` are unset (the helper logs
   the would-be message and returns success).
 - **Resend:** `POST /api/auth/resend-verification/` re-sends the same
-  link and restarts its 24-hour expiry. Limited to 5 per IP and 3 per
-  email every 15 minutes (in memory, so per server instance). Unknown
-  addresses get the same success response.
+  link and, if the send succeeds, restarts its 24-hour expiry. The caller
+  passes the random `signupId` returned by signup, never an email address,
+  so it can't be used to probe who is mid-signup. Expired attempts are not
+  revived. Limited to 5 per IP and 3 per email every 15 minutes (in memory,
+  so per server instance).
 - **Test cohort bypass:** `SKIP_EMAIL_VERIFICATION=true` on the signup
   route creates the user immediately and short-circuits the verification
   step.

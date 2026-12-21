@@ -133,7 +133,7 @@ export async function POST(request: Request) {
     const verificationToken = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + VERIFICATION_TTL_MS);
 
-    await upsertPendingUser({
+    const pending = await upsertPendingUser({
       username,
       email,
       passwordHash,
@@ -144,7 +144,9 @@ export async function POST(request: Request) {
     const host = request.headers.get("host") || "localhost:3000";
     const proto = request.headers.get("x-forwarded-proto") || "http";
     const emailSent = await sendVerificationEmail(
-      email,
+      // The stored (lowercased) address, so the mailbox that gets verified is
+      // the one on the account and the one any resend goes to.
+      pending.email,
       username,
       verificationToken,
       host,
@@ -165,7 +167,9 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         pending: true,
-        email,
+        // Unguessable handle for this attempt; authorizes resends, not login.
+        signupId: pending.id,
+        email: pending.email,
         emailSent,
       },
       { status: 202, headers: { "Cache-Control": "no-store" } },

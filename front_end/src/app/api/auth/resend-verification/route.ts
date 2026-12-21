@@ -1,15 +1,16 @@
 // Resend the signup verification email for a pending (not yet verified) signup.
 //
-// Re-sends the existing token rather than rotating it, so a first email that
-// arrives late still works, and restarts the 24h expiry the email promises.
+// The caller identifies the attempt with the `signupId` that signup returned,
+// not an email address. That lets us report the real outcome without revealing
+// which addresses are mid-signup, and a replaced attempt can't look successful.
 //
-// Responds with the same success shape whether or not a pending signup exists,
-// so this doesn't confirm which addresses are mid-signup.
+// Re-sends the existing token rather than rotating it, so a first email that
+// arrives late still works. Expired attempts are never revived.
 
 import { NextResponse } from "next/server";
 import {
   extendPendingUserExpiry,
-  getPendingUserByEmail,
+  getPendingUserById,
 } from "@/db/queries/pending-users";
 import { sendVerificationEmail } from "@/lib/email";
 import { logSecurityEvent } from "@/lib/security-log";
@@ -20,6 +21,7 @@ const WINDOW_MS = 15 * 60 * 1000;
 const MAX_PER_IP = 5;
 const MAX_PER_EMAIL = 3;
 const VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000; // 24h, same as signup
+const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function tooManyRequests(resetMs: number) {
   return NextResponse.json(
@@ -40,54 +42,62 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json().catch(() => null);
-    const email =
-      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-    if (!email) {
-      return NextResponse.json({ error: "Email is required." }, { status: 400 });
+    const signupId = body?.signupId;
+    if (typeof signupId !== "string" || !UUID_PATTERN.test(signupId)) {
+      return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+    }
+
+    const pending = await getPendingUserById(signupId);
+    if (!pending || pending.expiresAt.getTime() < Date.now()) {
+      return NextResponse.json(
+        {
+          error:
+            "This signup is no longer active. If you already verified your email, sign in. Otherwise, start over.",
+        },
+        { status: 404 },
+      );
     }
 
     const emailLimit = checkRateLimit(
-      `resend-email:${email}`,
+      `resend-email:${pending.email}`,
       MAX_PER_EMAIL,
       WINDOW_MS,
     );
     if (!emailLimit.allowed) return tooManyRequests(emailLimit.resetMs);
 
-    const pending = await getPendingUserByEmail(email);
-    if (pending) {
-      await extendPendingUserExpiry(
-        pending.id,
-        new Date(Date.now() + VERIFICATION_TTL_MS),
+    const host = request.headers.get("host") || "localhost:3000";
+    const proto = request.headers.get("x-forwarded-proto") || "http";
+    const emailSent = await sendVerificationEmail(
+      pending.email,
+      pending.username,
+      pending.verificationToken,
+      host,
+      proto,
+    );
+
+    logSecurityEvent({
+      type: "signup_verification_sent",
+      username: pending.username,
+      ip,
+      details: emailSent ? "resend" : "resend_failed",
+    });
+    void recordEvent(pending.username, "signup_verification_sent", {
+      emailSent,
+      resend: true,
+    });
+
+    if (!emailSent) {
+      return NextResponse.json(
+        { error: "We couldn't send the email. Please try again shortly." },
+        { status: 502 },
       );
-
-      const host = request.headers.get("host") || "localhost:3000";
-      const proto = request.headers.get("x-forwarded-proto") || "http";
-      const emailSent = await sendVerificationEmail(
-        pending.email,
-        pending.username,
-        pending.verificationToken,
-        host,
-        proto,
-      );
-
-      logSecurityEvent({
-        type: "signup_verification_sent",
-        username: pending.username,
-        ip,
-        details: emailSent ? "resend" : "resend_failed",
-      });
-      void recordEvent(pending.username, "signup_verification_sent", {
-        emailSent,
-        resend: true,
-      });
-
-      if (!emailSent) {
-        return NextResponse.json(
-          { error: "We couldn't send the email. Please try again shortly." },
-          { status: 502 },
-        );
-      }
     }
+
+    // Only a successful resend earns the fresh 24h its email promises.
+    await extendPendingUserExpiry(
+      pending.id,
+      new Date(Date.now() + VERIFICATION_TTL_MS),
+    );
 
     return NextResponse.json(
       { ok: true },

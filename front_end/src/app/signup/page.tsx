@@ -23,6 +23,7 @@ export default function SignupPage() {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [pending, setPending] = useState<{
+    signupId: string;
     email: string;
     emailSent: boolean;
   } | null>(null);
@@ -77,6 +78,7 @@ export default function SignupPage() {
         return;
       }
       setPending({
+        signupId: data.signupId,
         email: data.email || email,
         emailSent: data.emailSent !== false,
       });
@@ -99,6 +101,7 @@ export default function SignupPage() {
         <MeshBackground />
         <div className="relative w-full max-w-md">
           <VerifyEmailNotice
+            signupId={pending.signupId}
             email={pending.email}
             initiallySent={pending.emailSent}
             onChangeEmail={() => setPending(null)}

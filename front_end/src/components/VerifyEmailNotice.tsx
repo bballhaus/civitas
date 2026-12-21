@@ -6,6 +6,8 @@ import Link from "next/link";
 const RESEND_COOLDOWN_SECONDS = 60;
 
 interface VerifyEmailNoticeProps {
+  /** Identifies this signup attempt to the resend endpoint. */
+  signupId: string;
   email: string;
   /** Whether the server managed to send the first email. */
   initiallySent: boolean;
@@ -14,6 +16,7 @@ interface VerifyEmailNoticeProps {
 
 /** Post-signup card: where to look for the verification email, and a resend. */
 export function VerifyEmailNotice({
+  signupId,
   email,
   initiallySent,
   onChangeEmail,
@@ -40,7 +43,7 @@ export function VerifyEmailNotice({
       const res = await fetch("/api/auth/resend-verification/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ signupId }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -119,7 +122,7 @@ export function VerifyEmailNotice({
           onClick={onChangeEmail}
           className="text-[#3C89C6] font-medium hover:underline"
         >
-          Use a different email
+          Start over
         </button>
         <Link href="/login" className="text-[#3C89C6] font-medium hover:underline">
           Back to sign in
