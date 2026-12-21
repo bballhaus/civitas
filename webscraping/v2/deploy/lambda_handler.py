@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 import traceback
 
@@ -53,16 +54,37 @@ CHAIN_STAGGER_SECONDS = 360  # 6 minutes
 # in-wave stagger) and then chains the next wave via a self-invocation
 # whose own delay fits comfortably in the Lambda budget.
 #
-# Sizing is constrained by the AWS account concurrency limit (currently 10).
-# Each active portal also fires within-portal chain invocations (chain-first
-# pattern in _handle_single_site), so realistic slot use ≈ 2 per active
-# portal. Wave size 4 keeps total in-flight ≤ ~9: 4 active portals × 2 +
-# 1 dispatch_queue Lambda during its inter-wave sleep.
+# The Lambda is capped at 10 concurrent runs. Each portal uses one at a time
+# (see _handle_single_site), and the dispatcher uses one while it sleeps. Big
+# portals can outlast their wave; anything over the cap waits in Lambda's queue.
 DISPATCH_PORTAL_STAGGER = 90   # seconds between adjacent portals in a wave
-DISPATCH_WAVE_SIZE = 4         # portals per wave (concurrency=10-safe)
+DISPATCH_WAVE_SIZE = 4         # portals per wave
 # Wave duration: 4 * 90 = 360s. Last portal in wave gets delay=270s,
 # leaves ≥ 630s for scrape work. dispatch_queue Lambda sleeps ≤ 360s
 # between waves, fires fast.
+
+# Single-site chains stop after this many batches in a row return nothing, so a
+# blocked portal or a bad login isn't retried for the whole listing.
+MAX_FAILED_BATCHES = 2
+
+# How long before the Lambda timeout a slow batch hands over to the next one.
+CHAIN_HANDOVER_SECONDS = 30
+
+
+def _max_events_for(site_id: str) -> int:
+    """Upper limit on a single-site chain, in case a source over-reports.
+
+    OpenGov counts closed projects too (Pasadena says 1,424 with 15 open).
+    """
+    if site_id.startswith("opengov_"):
+        return 60
+    if site_id.startswith("planetbids_"):
+        return 600
+    if site_id == "caleprocure":
+        return 2000
+    if site_id.startswith("sam_gov"):
+        return 1000
+    return 300
 
 
 def _batch_size_for(event: dict) -> int:
@@ -494,85 +516,69 @@ def _handle_single_site(site_id, event, context):
     default_batch_size = 100 if site_id.startswith("sam_gov") else 40
     batch_size = event.get("batch_size", default_batch_size)
     skip_enrich = event.get("skip_enrich", False)
-    # `expected_total` propagates through chained invocations once the
-    # first batch learns the total event count. Used to bound the chain:
-    # once batch_offset >= expected_total there's nothing left to do, so
-    # we skip the scrape AND skip the speculative dispatch (the runaway
-    # we hit when zero-event batches kept chaining was caused by missing
-    # this guard).
+    # Learned by the first batch that works, then passed down the chain. A
+    # caller can also set it to stop early.
     expected_total = event.get("expected_total")
-
-    # Runaway-chain guard. The speculative dispatch fires BEFORE the
-    # scrape returns, so we can't condition on events_scraped > 0 to
-    # decide whether to chain. When the source's listing API count
-    # over-reports relative to truly-scrape-able events (the OpenGov
-    # `count=1233` example: includes per-row statuses we filter out
-    # client-side), the chain runs forever with `expected_total=None`.
-    # Fix: synthesize a per-source hard cap on `expected_total` for the
-    # FIRST invocation in the chain. Once set, it propagates and bounds
-    # the chain at a sensible depth. Cal eProcure caps high (we want
-    # full coverage); OpenGov caps low (any single tenant has <60
-    # actively-open RFPs in practice).
-    if expected_total is None:
-        if site_id.startswith("opengov_"):
-            expected_total = 60
-        elif site_id.startswith("planetbids_"):
-            expected_total = 600
-        elif site_id == "caleprocure":
-            expected_total = 2000
-        elif site_id.startswith("sam_gov"):
-            expected_total = 1000
-        else:
-            expected_total = 300
+    failed_batches = event.get("failed_batches", 0)
+    next_offset = batch_offset + batch_size
 
     logger.info(
         f"Single-site: site={site_id}, offset={batch_offset}, "
         f"batch_size={batch_size}, skip_enrich={skip_enrich}, "
-        f"expected_total={expected_total}"
+        f"expected_total={expected_total}, failed_batches={failed_batches}"
     )
 
-    # Stop if we already know we're past the end of the listing.
-    if expected_total is not None and batch_offset >= expected_total:
-        logger.info(
-            f"Chain done: offset={batch_offset} >= expected_total={expected_total}"
+    # The next batch starts only after this one ends, so a site never has two
+    # batches running at once and the chain stops when the listing does.
+    chain_lock = threading.Lock()
+    chain = {"attempted": False, "continues": False, "error": None}
+
+    def chain_next(total, failures):
+        """Start the next batch, at most once, if there is one.
+
+        Being refused doesn't use up the attempt, so a slow batch that goes on
+        to succeed can still continue the chain.
+        """
+        with chain_lock:
+            if chain["attempted"]:
+                return
+            limit = _max_events_for(site_id) if total is None else total
+            if next_offset >= limit:
+                return
+            if failures >= MAX_FAILED_BATCHES:
+                logger.warning(
+                    f"Stopping {site_id} at offset {batch_offset}: "
+                    f"{failures} batches in a row failed, timed out or returned nothing"
+                )
+                return
+            chain["attempted"] = True
+            try:
+                _invoke_async(context, {
+                    "site_id": site_id,
+                    "batch_offset": next_offset,
+                    "batch_size": batch_size,
+                    "skip_enrich": skip_enrich,
+                    "expected_total": total,
+                    "failed_batches": failures,
+                })
+                chain["continues"] = True
+                logger.info(f"Chained next batch: offset={next_offset}")
+            except Exception as e:
+                chain["error"] = str(e)
+                logger.error(f"Failed to chain next batch: {e}")
+
+    # AWS kills the process at the timeout, so hand over just before that. This
+    # is a thread because enrichment blocks the event loop.
+    watchdog = None
+    if context is not None:
+        seconds_left = context.get_remaining_time_in_millis() / 1000
+        watchdog = threading.Timer(
+            max(0, seconds_left - CHAIN_HANDOVER_SECONDS),
+            chain_next,
+            args=(expected_total, failed_batches + 1),
         )
-        return {
-            "statusCode": 200,
-            "body": json.dumps({
-                "site_id": site_id,
-                "events_scraped": 0,
-                "batch_offset": batch_offset,
-                "next_offset": batch_offset,
-                "total_events": expected_total,
-                "chain_continues": False,
-                "chain_error": None,
-            }),
-        }
-
-    # Chain-first: dispatch next batch BEFORE running current scrape.
-    # Robust to the current invocation's runtime / timeout. Only fire the
-    # speculative chain if we either don't yet know the total or we know
-    # there's more work after the next offset — otherwise we'd pile on a
-    # cascade of zero-event invocations.
-    next_offset = batch_offset + batch_size
-    speculative_dispatched = False
-    should_speculate = (
-        expected_total is None or next_offset < expected_total
-    )
-    if should_speculate:
-        try:
-            _invoke_async(context, {
-                "site_id": site_id,
-                "batch_offset": next_offset,
-                "batch_size": batch_size,
-                "skip_enrich": skip_enrich,
-                "expected_total": expected_total,
-                # No delay_before_start — within-portal chain runs back-to-back
-            })
-            speculative_dispatched = True
-            logger.info(f"Speculatively chained next batch: offset={next_offset}")
-        except Exception as e:
-            logger.error(f"Failed to speculatively chain: {e}")
+        watchdog.daemon = True
+        watchdog.start()
 
     try:
         from webscraping.v2.orchestrator.runner import run_site_batch
@@ -587,47 +593,32 @@ def _handle_single_site(site_id, event, context):
         )
     except Exception as e:
         logger.error(f"Scraping failed for {site_id}: {traceback.format_exc()}")
+        chain_next(expected_total, failed_batches + 1)
         return {
             "statusCode": 500,
-            "body": json.dumps({"site_id": site_id, "error": str(e)}),
+            "body": json.dumps({
+                "site_id": site_id,
+                "error": str(e),
+                "chain_continues": chain["continues"],
+                "chain_error": chain["error"],
+            }),
         }
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
 
     events_scraped = result.get("events_scraped", 0)
     total_events = result.get("total_events", 0)
-    chain_error = None
-    next_offset_actual = batch_offset + events_scraped
+    # Zero can mean the listing didn't load, so leave the total unknown and let
+    # the next batch try.
+    if expected_total is None and total_events > 0:
+        expected_total = min(total_events, _max_events_for(site_id))
 
     logger.info(
         f"Batch complete: scraped {events_scraped} events "
-        f"(offset {batch_offset}-{next_offset_actual} of {total_events})"
+        f"(offset {batch_offset}, batch_size {batch_size}, total {total_events})"
     )
-
-    # If we couldn't speculatively chain (or didn't because total is known
-    # to be smaller), fire a recovery chain only when there is actual work
-    # remaining. The over-shoot case (we scraped fewer than batch_size,
-    # hit end of listing) is handled gracefully by the expected_total
-    # guard at the top of the next invocation. Honour an explicit user-
-    # passed cap (used for tests) instead of overriding with total_events.
-    propagated_total = total_events
-    if expected_total is not None:
-        propagated_total = min(expected_total, total_events)
-    chain_continues = (
-        next_offset_actual < propagated_total and events_scraped > 0
-    )
-    if chain_continues and not speculative_dispatched:
-        try:
-            _invoke_async(context, {
-                "site_id": site_id,
-                "batch_offset": next_offset_actual,
-                "batch_size": batch_size,
-                "skip_enrich": skip_enrich,
-                "expected_total": propagated_total,
-            })
-            logger.info(f"Recovery-chained next batch: offset={next_offset_actual}")
-        except Exception as e:
-            chain_error = str(e)
-            logger.error(f"Failed to recovery-chain: {e}")
-    next_offset = next_offset_actual
+    chain_next(expected_total, 0 if events_scraped else failed_batches + 1)
 
     return {
         "statusCode": 200,
@@ -637,8 +628,8 @@ def _handle_single_site(site_id, event, context):
             "batch_offset": batch_offset,
             "next_offset": next_offset,
             "total_events": total_events,
-            "chain_continues": chain_continues,
-            "chain_error": chain_error,
+            "chain_continues": chain["continues"],
+            "chain_error": chain["error"],
         }),
     }
 
