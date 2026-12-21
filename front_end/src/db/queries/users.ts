@@ -4,7 +4,7 @@
 // old S3 user-json approach. Password hashing happens in the auth library;
 // this file only persists the already-hashed value.
 
-import { asc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "../client";
 import { users, profiles, type User } from "../schema";
 
@@ -112,17 +112,32 @@ export async function markDeletionRequested(userId: string): Promise<void> {
 
 /**
  * Ids of accounts closed by their owner whose cleanup has not finished,
- * oldest request first. Ids only: cleanup re-reads each row under a lock,
- * so nothing acts on a copy that may be stale by the time it is processed.
+ * least recently attempted first. Ids only: cleanup re-reads each row under
+ * a lock, so nothing acts on a copy that may be stale by the time it is
+ * processed.
+ *
+ * The order is users.updated_at, which markDeletionRequested sets when the
+ * account is closed and noteDeletionAttemptFailed moves forward after each
+ * failed attempt. A failing account therefore goes to the back of the
+ * queue, and accounts that keep failing cannot hold the batch's slots and
+ * starve newer requests.
  */
 export async function getUserIdsPendingDeletion(limit: number): Promise<string[]> {
   const rows = await db
     .select({ id: users.id })
     .from(users)
     .where(isNotNull(users.deletionRequestedAt))
-    .orderBy(asc(users.deletionRequestedAt))
+    .orderBy(asc(users.updatedAt), asc(users.id))
     .limit(limit);
   return rows.map((r) => r.id);
+}
+
+/** Send a pending deletion to the back of the retry queue. */
+export async function noteDeletionAttemptFailed(userId: string): Promise<void> {
+  await db
+    .update(users)
+    .set({ updatedAt: new Date() })
+    .where(and(eq(users.id, userId), isNotNull(users.deletionRequestedAt)));
 }
 
 /** Invalidate every session the user has. Returns the new version. */

@@ -23,7 +23,11 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/db/client";
 import { users, type User } from "@/db/schema";
-import { getUserIdsPendingDeletion, markDeletionRequested } from "@/db/queries/users";
+import {
+  getUserIdsPendingDeletion,
+  markDeletionRequested,
+  noteDeletionAttemptFailed,
+} from "@/db/queries/users";
 import { deleteAccountTokens } from "@/db/queries/account-tokens";
 import { getObjectJSONStrict, purgeObjectVersions } from "./s3";
 import { getUserUploadPrefix, userDataKey, type UserData } from "./user-data";
@@ -142,9 +146,10 @@ const RETRY_BUDGET_MS = 20_000;
 
 /**
  * Finish deletions that could not complete when they were requested.
- * Never throws. Handles at most RETRY_MAX_ACCOUNTS, oldest request first,
- * and starts no new account once RETRY_BUDGET_MS has passed; the rest wait
- * for the next run.
+ * Never throws. Handles at most RETRY_MAX_ACCOUNTS, least recently attempted
+ * first, and starts no new account once RETRY_BUDGET_MS has passed; the
+ * rest wait for the next run. A failed account moves to the back of the
+ * queue, so persistent failures cannot starve the others.
  */
 export async function retryPendingDeletions(): Promise<{
   finished: number;
@@ -169,6 +174,9 @@ export async function retryPendingDeletions(): Promise<{
       failed++;
       const cause = err instanceof AccountFilesError ? err.cause : err;
       console.error(`[account-deletion] retry failed for user ${userId}:`, cause);
+      // Back of the queue, so the next run starts with accounts that have
+      // waited longest since their last attempt.
+      await noteDeletionAttemptFailed(userId).catch(() => {});
     }
   }
   return { finished, failed, skipped };
