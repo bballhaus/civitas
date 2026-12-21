@@ -7,7 +7,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matchV2 } from "../matching-v2";
+import { matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
 
@@ -339,6 +340,100 @@ test("Capability citation includes RFP phrase and matched profile NAICS", () => 
 });
 
 // ---------------------------------------------------------------------------
+// Learning log (docs/Matching-Finetuning.md § 3)
+// ---------------------------------------------------------------------------
+
+test("weights version is bumped whenever the weights change", () => {
+  // If this fails, you changed WEIGHTS: bump WEIGHTS_VERSION, then update both here.
+  assert.deepEqual(
+    { version: WEIGHTS_VERSION, weights: WEIGHTS },
+    {
+      version: "hand-tuned-1",
+      weights: {
+        capability: 0.4,
+        specialty: 0.1,
+        scope: 0.15,
+        complexity: 0.1,
+        agency: 0.1,
+        location: 0.1,
+        duration: 0.05,
+      },
+    },
+  );
+});
+
+test("impression features and weights reproduce the displayed score", () => {
+  const m = matchV2(makeProfile({ naicsCodes: ["237310"] }), makeRfp());
+  assert.equal(m.primeEligible, true);
+  const f = impressionFeatures(m);
+  const byCategory: Record<string, number | null> = {
+    capability: f.scoreCapability,
+    specialty: f.scoreSpecialty,
+    scope: f.scoreScope,
+    complexity: f.scoreComplexity,
+    agency: f.scoreAgency,
+    location: f.scoreLocation,
+    duration: f.scoreDuration,
+  };
+  let sum = 0;
+  let total = 0;
+  for (const [category, score] of Object.entries(byCategory)) {
+    if (score == null) continue;
+    sum += score * WEIGHTS[category];
+    total += WEIGHTS[category];
+  }
+  assert.ok(total > 0);
+  assert.equal(Math.round(Math.min(1, sum / total + f.softBonus) * 100), f.scoreTotal);
+});
+
+test("impression features keep unknown categories null", () => {
+  const f = impressionFeatures(matchV2(makeProfile(), makeRfp({ estimatedValueUsd: null })));
+  assert.equal(f.scoreScope, null);
+});
+
+test("result key changes when features change under the same total", () => {
+  const m = matchV2(makeProfile({ naicsCodes: ["237310"] }), makeRfp());
+  const key = matchResultKey(m);
+  // Cached results come back through jsonb, so the key must survive that.
+  assert.equal(matchResultKey(JSON.parse(JSON.stringify(m))), key);
+  assert.notEqual(matchResultKey({ ...m, subTrack: { ...m.subTrack, score: m.subTrack.score - 1 } }), key);
+  const breakdown = m.breakdown.map((b) => (b.category === "Capability" ? { ...b, score: 0.01 } : b));
+  assert.notEqual(matchResultKey({ ...m, breakdown }), key);
+});
+
+test("parseImpressionBody drops bad items and rejects bad envelopes", () => {
+  const ok = { rfpId: "a", resultKey: "k", position: 1 };
+  assert.deepEqual(
+    parseImpressionBody(
+      { surface: "matches", items: [ok, ok, { rfpId: "b", resultKey: 80, position: 2 }, { rfpId: "c", resultKey: "k", position: 0 }, null] },
+      50,
+    ),
+    { surface: "matches", items: [ok] },
+  );
+  assert.deepEqual(parseImpressionBody({ surface: "detail", items: [{ rfpId: "a", resultKey: "k" }] }, 50)?.items, [
+    { rfpId: "a", resultKey: "k", position: null },
+  ]);
+  assert.equal(parseImpressionBody({ surface: "email", items: [] }, 50), null);
+  assert.equal(parseImpressionBody({ surface: "matches", items: [ok, ok] }, 1), null);
+  assert.equal(parseImpressionBody(null, 50), null);
+});
+
+test("reason edits and undos revise the previous outcome; new votes don't", () => {
+  assert.equal(isRevision("thumbs_down", "thumbs_down"), true);
+  assert.equal(isRevision("thumbs_down", "feedback_removed"), true);
+  assert.equal(isRevision("saved", "status_cleared"), true);
+  assert.equal(isRevision("thumbs_down", "thumbs_up"), false);
+  assert.equal(isRevision("feedback_removed", "thumbs_down"), false);
+  assert.equal(isRevision("saved", "applied"), false);
+});
+
+test("outcomeForStatus maps pipeline statuses to labels", () => {
+  assert.equal(outcomeForStatus("bid_submitted"), "applied");
+  assert.equal(outcomeForStatus("no_bid"), "no_bid");
+  assert.equal(outcomeForStatus(null), "status_cleared");
+});
+
+// ---------------------------------------------------------------------------
 // Certification gate against PDF-extracted wording
 // ---------------------------------------------------------------------------
 
@@ -402,4 +497,34 @@ test("SAM.gov set-aside labels accept the vendors they're meant for", () => {
 test("a partial set-aside leaves the rest open to anyone", () => {
   const rfp = makeRfp({ setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] });
   assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
+});
+
+test("certifications typed in by name count for set-asides", () => {
+  // IDs exactly as the onboarding form slugs them.
+  const edwosb = makeRfp({ setAsideLockout: ["Economically Disadvantaged WOSB (EDWOSB) Program Set-Aside"] });
+  const vosb = makeRfp({ setAsideLockout: ["Veteran-Owned Small Business Set-Aside"] });
+  const eligible = (id: string, rfp: RfpCacheRow) =>
+    matchV2(makeProfile({ certifications: [cert(id)] }), rfp).primeEligible;
+  assert.equal(eligible("economically_disadvantaged_women_owned_small_business", edwosb), true);
+  assert.equal(eligible("economically_disadvantaged_wosb", edwosb), true);
+  assert.equal(eligible("women_owned_small_business", edwosb), false);
+  assert.equal(eligible("veteran_owned_small_business", vosb), true);
+  assert.equal(eligible("service_disabled_veteran_owned_small_business", vosb), true);
+});
+
+test("a NAICS code outside the catalog doesn't rule vendors out", () => {
+  const profile = makeProfile({ naicsCodes: ["238210"] });
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999"] })).primeEligible, true);
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "238210"] })).primeEligible, true);
+  assert.equal(matchV2(profile, makeRfp({ naicsCodes: ["999999", "561720"] })).primeEligible, false);
+});
+
+test("certifications picked from the list match spelled-out requirements", () => {
+  const eligible = (id: string, required: string) =>
+    matchV2(makeProfile({ certifications: [cert(id)] }), makeRfp({ certificationsRequired: [required] })).primeEligible;
+  assert.equal(eligible("edwosb", "Economically Disadvantaged Women-Owned Small Business"), true);
+  assert.equal(eligible("vosb", "Veteran-Owned Small Business"), true);
+  assert.equal(eligible("sdvosb", "Service-Disabled Veteran-Owned Small Business"), true);
+  assert.equal(eligible("wosb", "Economically Disadvantaged Women-Owned Small Business"), false);
+  assert.equal(eligible("sb", "Veteran-Owned Small Business"), false);
 });

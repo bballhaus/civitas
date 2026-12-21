@@ -157,6 +157,7 @@ Postgres (civitas-postgres on RDS, us-east-1)
 ├── specialties, capabilities, licenses, certifications, work_areas, agency_relationships
 ├── contracts, claims                  # uploaded evidence + extracted provenance
 ├── match_state                        # per-(user, rfp) status, feedback snapshot, cached match
+├── match_impressions, match_outcomes  # append-only learning log (features + labels)
 ├── rfp_tasks                          # per-RFP checklist for the bidding tracker
 ├── generated_documents                # POE / proposal markdown (kept; no live writer today)
 ├── rfp_cache, rfp_bidders, vendors    # denormalized read view of scraped manifests
@@ -248,6 +249,7 @@ Auth responses set `Cache-Control: no-store`.
 |---|---|---|
 | GET | `/api/match/` | v2 match list (reads `match_state.cached_*`; on-demand scoring + queued populate when missing) |
 | GET | `/api/match/[rfpId]/` | Single match with breakdown + citations + `data_quality` + prime / sub tracks |
+| POST | `/api/match/impressions` | Log matches the user actually saw to `match_impressions` |
 | POST | `/api/match-summary/` | LLM natural-language summary |
 | POST | `/api/rfp-requirements-summary/` | LLM structured requirements summary |
 | POST | `/api/capabilities-analysis/` | LLM capability-gap analysis |
