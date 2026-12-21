@@ -22,9 +22,20 @@
 //   5. Every category produces a citation: the RFP phrase + the profile
 //      claim that justifies the score (spec § 9.10).
 
-import { parseLicenseClasses } from "@/lib/license-classes";
+import {
+  checkCertification,
+  checkSetAside,
+  heldCertifications,
+  parseCertifications,
+  type RequirementStatus,
+} from "@/lib/certifications";
+import {
+  parseLicenseClasses,
+  rawLicenseRequirements,
+  requiredLicenses,
+} from "@/lib/license-classes";
 import type { FullProfile } from "@/db/queries/profile";
-import { isWithinHardWorkAreas, matchWorkAreas } from "@/lib/geo-matching";
+import { isWithinHardWorkAreas, matchWorkAreas, matchableLocation } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
 import {
   lookupNaicsSimilarity,
@@ -110,6 +121,9 @@ export interface MatchResult {
   };
   // Aggregate disqualifier reasons surfaced when primeEligible=false.
   gateFailures: string[];
+  // License and certification requirements we couldn't interpret; the user should check
+  // them. Absent on results cached before this field existed.
+  requirementsToCheck?: string[];
   // Provenance for the learning log. Optional because MatchResults cached in
   // match_state before these fields existed don't have them.
   softBonus?: number;
@@ -136,7 +150,7 @@ export interface MatchResult {
 // whenever a scorer's logic changes. Logged impressions carry both, and
 // training can't separate old scores from new ones without them.
 export const WEIGHTS_VERSION = "hand-tuned-1";
-export const MODEL_VERSION = "matching-v2.0";
+export const MODEL_VERSION = "matching-v2.1";
 export const WEIGHTS: Record<string, number> = {
   capability: 0.4,
   specialty: 0.1,
@@ -190,6 +204,7 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
     breakdown: primeBreakdown,
     subTrack: sub,
     gateFailures,
+    requirementsToCheck: findRequirementsToCheck(profile, rfp),
     softBonus,
     weightsVersion: WEIGHTS_VERSION,
     modelVersion: MODEL_VERSION,
@@ -206,9 +221,13 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   const failures: string[] = [];
 
   // License class
-  if (rfp.licensesRequired && rfp.licensesRequired.length > 0) {
+  // Rows synced before licenses_required was read only have it in raw.
+  const licenses = rfp.licensesRequired?.length
+    ? rfp.licensesRequired
+    : requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) });
+  if (licenses && licenses.length > 0) {
     const heldClasses = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
-    const missing = rfp.licensesRequired.filter((req) => {
+    const missing = licenses.filter((req) => {
       // More than one class in an entry means any of them qualifies.
       const accepted = parseLicenseClasses(req);
       return accepted.length > 0 && !accepted.some((c) => heldClasses.has(c));
@@ -218,34 +237,20 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
     }
   }
 
-  // Hard certifications. RFP requirements come as raw strings; we look for
-  // canonical_id overlap. Profile holds certifications with kind='hard'.
-  if (rfp.certificationsRequired && rfp.certificationsRequired.length > 0) {
-    const heldHard = new Set(
-      profile.certifications.filter((c) => c.kind === "hard").flatMap((c) => heldCertIds(c.canonicalId)),
-    );
-    // Onboarding stores DIR public works registration as a license.
-    if (profile.licenses.some((l) => l.licenseClass.toUpperCase() === "DIR")) heldHard.add("dir");
-    const missingHard = rfp.certificationsRequired
-      .filter((req) => !isBidPaperwork(req))
-      .map((req) => canonicalizeCert(req))
-      .filter((c): c is string => !!c)
-      .filter((c) => !heldHard.has(c));
-    if (missingHard.length > 0) {
-      failures.push(`Missing certification(s): ${missingHard.join(", ")}`);
-    }
+  // Required certifications. Only ones we recognize can disqualify; the rest
+  // are surfaced through requirementsToCheck.
+  const held = heldCertifications(profile);
+  const missingCerts = (rfp.certificationsRequired ?? []).filter(
+    (req) => checkCertification(req, held) === "missing",
+  );
+  if (missingCerts.length > 0) {
+    failures.push(`Missing certification(s): ${missingCerts.join(", ")}`);
   }
 
   // Set-aside lockout (e.g. small-business-only). Profile must qualify for
   // at least one of the lockouts to be eligible as prime.
-  if (rfp.setAsideLockout && rfp.setAsideLockout.length > 0) {
-    const held = new Set(profile.certifications.flatMap((c) => heldCertIds(c.canonicalId)));
-    const qualifies = rfp.setAsideLockout.some(
-      (s) => isPartialSetAside(s) || setAsideQualifiers(s).some((c) => held.has(c)),
-    );
-    if (!qualifies) {
-      failures.push(`Restricted to set-aside: ${rfp.setAsideLockout.join(", ")}`);
-    }
+  if (setAsideStatus(rfp, held) === "missing") {
+    failures.push(`Restricted to set-aside: ${rfp.setAsideLockout!.join(", ")}`);
   }
 
   // Hard work area — profile asserts "won't travel outside these" via the
@@ -253,7 +258,10 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
   const hardAreas = profile.workAreas.filter((w) => w.isHard);
   if (hardAreas.length > 0 && rfp.location) {
-    if (!isWithinHardWorkAreas(rfp.location, hardAreas)) {
+    // A location we can't place isn't proof it's outside; findRequirementsToCheck
+    // flags it instead.
+    const location = matchableLocation(rfp.location, rfp.agency);
+    if (location && !isWithinHardWorkAreas(location, hardAreas)) {
       failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
     }
   }
@@ -289,80 +297,34 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   return failures;
 }
 
-// Tiny inline canonicalizer for set-aside / hard-cert names. Matches the
-// canonical_id strings used in onboarding-data.ts.
-// Only part of the work is reserved, so anyone can bid on the rest.
-function isPartialSetAside(label: string): boolean {
-  return /\bpartial\b/i.test(label);
+// Qualifying for any one listed set-aside is enough, so one we can't read might
+// be the one the vendor meets.
+function setAsideStatus(rfp: RfpCacheRow, held: Set<string>): RequirementStatus {
+  const statuses = (rfp.setAsideLockout ?? []).map((label) => checkSetAside(label, held));
+  if (statuses.length === 0 || statuses.includes("met")) return "met";
+  return statuses.includes("unrecognized") ? "unrecognized" : "missing";
 }
 
-// The federal small business program a label or certification names, if any.
-// Handles SAM.gov labels ("Service-Disabled Veteran-Owned Small Business
-// (SDVOSB) Set-Aside (FAR 19.14)") and certifications typed in at onboarding.
-// Order matters: the narrower programs contain the wording of the broader ones.
-function federalProgram(text: string): string | null {
-  if (/EDWOSB|economically disadvantaged (WOSB|wom[ae]n)/i.test(text)) return "edwosb";
-  if (/WOSB|wom[ae]n[\s-]owned small business/i.test(text)) return "wosb";
-  if (/SDVOSB|service[\s-]disabled veteran/i.test(text)) return "sdvosb";
-  if (/VOSB|veteran[\s-]owned small business/i.test(text)) return "vosb";
-  if (/\b8\s?\(?a\b/i.test(text)) return "8a";
-  if (/HUBZone/i.test(text)) return "hubzone";
-  return null;
-}
-
-// Which certifications qualify a vendor for a set-aside.
-function setAsideQualifiers(label: string): string[] {
-  const program = federalProgram(label);
-  if (program === "wosb") return ["wosb", "edwosb"];
-  if (program === "vosb") return ["vosb", "sdvosb"];
-  if (program) return [program];
-  // Every federal program above also requires being a small business.
-  if (/total small business|small business set-aside/i.test(label)) {
-    return ["sb", "8a", "hubzone", "sdvosb", "vosb", "wosb", "edwosb"];
-  }
-  const cert = canonicalizeCert(label);
-  return cert ? [cert] : [];
-}
-
-// IDs a held certification answers to. Ones typed in at onboarding are stored as
-// a slug of the full name, e.g. "veteran_owned_small_business".
-function heldCertIds(canonicalId: string): string[] {
-  const program = federalProgram(canonicalId.replace(/_/g, " "));
-  return program ? [canonicalId, program] : [canonicalId];
-}
-
-// Forms a bidder signs and submits with the bid. PDF extraction reports them as
-// "certifications", but nobody holds them ahead of time, so they can't be missing.
-function isBidPaperwork(req: string): boolean {
-  return /\blobbying\b|\bdebarment\b|non-?collusion|drug-?free workplace|affirmative action|equal employment/i.test(req);
-}
-
-function canonicalizeCert(s: string): string | null {
-  // Any of the ways an RFP spells out DIR contractor registration.
-  if (/\bDIR\b|department of industrial relations/i.test(s)) return "dir";
-  // "DBE (Disadvantaged Business Enterprise)" → "DBE"
-  const norm = s.replace(/\s+\([^)]{2,}\)/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-  // A few well-known aliases. Add as the catalog grows.
-  const aliases: Record<string, string> = {
-    small_business: "sb",
-    small_business_sb: "sb",
-    sbe: "sb",
-    small_business_enterprise: "sb",
-    small_and_micro_business_certification: "sb",
-    disabled_veteran_business_enterprise: "dvbe",
-    woman_owned_business: "wbe",
-    minority_owned_business: "mbe",
-    disadvantaged_business_enterprise: "dbe",
-    local_business_enterprise: "lbe",
-    "8_a": "8a",
-    "8a_business_development": "8a",
-    service_disabled_veteran_owned_small_business: "sdvosb",
-    woman_owned_small_business: "wosb",
-    iso_9001: "iso_9001",
-    iso_9001_2015: "iso_9001",
-  };
-  // Same names set-asides use, so the IDs picked at onboarding match.
-  return aliases[norm] ?? federalProgram(s) ?? norm;
+// Requirements we couldn't match to a known license or certification. They don't affect
+// the score; the user decides whether they apply.
+function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string[] {
+  const held = heldCertifications(profile);
+  const certs = (rfp.certificationsRequired ?? []).filter(
+    (req) => checkCertification(req, held) === "unrecognized",
+  );
+  const setAsides =
+    setAsideStatus(rfp, held) === "unrecognized" ? (rfp.setAsideLockout ?? []) : [];
+  const licenses = rawLicenseRequirements(rfp.raw).filter(
+    (req) => parseLicenseClasses(req).length === 0,
+  );
+  const location =
+    rfp.location &&
+    profile.workAreas.some((w) => w.isHard) &&
+    !matchWorkAreas(rfp.location, profile.workAreas).matched &&
+    !matchableLocation(rfp.location, rfp.agency)
+      ? [`Work location: ${rfp.location}`]
+      : [];
+  return [...new Set([...licenses, ...certs, ...setAsides, ...location])];
 }
 
 // ---------------------------------------------------------------------------
@@ -688,7 +650,15 @@ function scoreLocation(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
   if (profile.workAreas.length === 0) {
     return neutral("Location", "No work areas defined on profile.");
   }
-  const geo = matchWorkAreas(rfp.location, profile.workAreas);
+  // Try the stated location first: "California" can still match a statewide area.
+  let geo = matchWorkAreas(rfp.location, profile.workAreas);
+  if (!geo.matched) {
+    const location = matchableLocation(rfp.location, rfp.agency);
+    if (!location) {
+      return neutral("Location", `Couldn't tell which city or county "${rfp.location}" is in, so it isn't scored.`);
+    }
+    geo = matchWorkAreas(location, profile.workAreas);
+  }
   if (geo.matched && geo.matchedArea) {
     const status: CategoryStatus =
       geo.score >= 0.85 ? "strong" : geo.score >= 0.6 ? "partial" : "weak";
@@ -727,8 +697,10 @@ function softCertBonus(profile: FullProfile, rfp: RfpCacheRow): number {
       ? (raw.preferred_certs as string[])
       : [];
   if (preferred.length === 0) return 0;
-  const held = new Set(profile.certifications.filter((c) => c.kind === "soft").map((c) => c.canonicalId));
-  const hits = preferred.map(canonicalizeCert).filter((c): c is string => !!c).filter((c) => held.has(c));
+  const held = heldCertifications(profile);
+  const hits = preferred.filter(
+    (req) => parseCertifications(req).length > 0 && checkCertification(req, held) === "met",
+  );
   return Math.min(0.15, hits.length * 0.05);
 }
 

@@ -50,6 +50,7 @@ interface MatchListItem {
   primeEligible: boolean;
   subEligible: boolean;
   gateFailures?: string[];
+  requirementsToCheck?: string[];
   incumbentState: "likely" | "open_field" | "unknown";
   incumbentVendor: string | null;
   pipelineStatus?: string | null;
@@ -621,6 +622,13 @@ function MatchCard({
               </p>
             ) : null}
           </div>
+        )}
+
+        {m.requirementsToCheck && m.requirementsToCheck.length > 0 && (
+          <p className="mb-3 text-[11px] text-slate-600 line-clamp-1">
+            <span className="font-semibold">Check requirement:</span>{" "}
+            {m.requirementsToCheck.join(", ")}
+          </p>
         )}
 
         {/* Optional structured rejection reason picker */}

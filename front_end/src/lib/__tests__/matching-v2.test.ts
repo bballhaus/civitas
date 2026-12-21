@@ -512,6 +512,59 @@ test("license gate: either class satisfies an either/or requirement; PE holders 
   assert.equal(matchV2(holding("PE"), makeRfp({ licensesRequired: ["PE"] })).primeEligible, true);
 });
 
+// ---------------------------------------------------------------------------
+// Requirements we can't interpret
+// ---------------------------------------------------------------------------
+
+test("an unrecognized requirement is flagged without blocking prime", () => {
+  const m = matchV2(makeProfile(), makeRfp({ certificationsRequired: ["Live Scan", "ISO 9001"] }));
+  assert.deepEqual(m.requirementsToCheck, ["Live Scan"]);
+  assert.deepEqual(m.gateFailures, ["Missing certification(s): ISO 9001"]);
+
+  const onlyUnknown = matchV2(makeProfile(), makeRfp({ setAsideLockout: ["Coastal vendors"] }));
+  assert.equal(onlyUnknown.primeEligible, true);
+  assert.deepEqual(onlyUnknown.requirementsToCheck, ["Coastal vendors"]);
+
+  const mixed = matchV2(makeProfile(), makeRfp({ setAsideLockout: ["DVBE", "Coastal vendors"] }));
+  assert.equal(mixed.primeEligible, true);
+  assert.deepEqual(mixed.requirementsToCheck, ["DVBE", "Coastal vendors"]);
+});
+
+test("license wording kept only in raw still gates and flags", () => {
+  const rfp = makeRfp({
+    licensesRequired: null,
+    raw: { licenses_required: ["CSLB A License (General Engineering)", "Architect License"] },
+  });
+  const without = matchV2(makeProfile(), rfp);
+  assert.deepEqual(without.gateFailures, ["Missing license class: A"]);
+  assert.deepEqual(without.requirementsToCheck, ["Architect License"]);
+  assert.equal(matchV2(makeProfile({ licenses: [license("A")] }), rfp).primeEligible, true);
+});
+
+// ---------------------------------------------------------------------------
+// Locations we can't place
+// ---------------------------------------------------------------------------
+
+test("an unplaceable location isn't scored and doesn't block a hard work area", () => {
+  const area = { kind: "city", name: "San Jose", isHard: true, radiusMiles: null };
+  const profile = makeProfile({ workAreas: [area] as FullProfile["workAreas"] });
+  const at = (location: string, agency: string) => {
+    const m = matchV2(profile, makeRfp({ location, agency }));
+    return { m, score: m.breakdown.find((b) => b.category === "Location")!.score };
+  };
+  const streets = "Jefferson Street and Rubicon Street";
+
+  const unknown = at(streets, "Department of General Services");
+  assert.equal(unknown.score, null);
+  assert.equal(unknown.m.primeEligible, true);
+  assert.deepEqual(unknown.m.requirementsToCheck, [`Work location: ${streets}`]);
+
+  assert.equal(at(streets, "City of San Jose").score, 1);
+  const elsewhere = at(streets, "City of San Diego");
+  assert.equal(elsewhere.score, 0);
+  assert.equal(elsewhere.m.primeEligible, false);
+});
+
 test("certifications typed in by name count for set-asides", () => {
   // IDs exactly as the onboarding form slugs them.
   const edwosb = makeRfp({ setAsideLockout: ["Economically Disadvantaged WOSB (EDWOSB) Program Set-Aside"] });

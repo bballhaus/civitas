@@ -1036,7 +1036,7 @@ export function StepCertifications({ snapshot }: StepProps) {
             className={selectClass}
             aria-label="Certification type"
           >
-            <option value="soft">Soft (bonus)</option>
+            <option value="soft">Soft (quality)</option>
             <option value="hard">Hard (set-aside)</option>
           </select>
           <button
@@ -1049,7 +1049,7 @@ export function StepCertifications({ snapshot }: StepProps) {
           </button>
         </div>
         <p className="text-xs text-slate-400 italic mt-1">
-          Use <strong>Hard</strong> for set-aside or mandatory certifications, <strong>Soft</strong> for quality / preferred-vendor signals.
+          Use <strong>Hard</strong> for business-status programs like DBE, <strong>Soft</strong> for quality and safety credentials like ISO 9001. Both count when an RFP requires them.
         </p>
       </div>
     </div>

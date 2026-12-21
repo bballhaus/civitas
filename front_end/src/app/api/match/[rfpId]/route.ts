@@ -16,6 +16,7 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/db/client";
 import { matchState, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
+import { rawLicenseRequirements } from "@/lib/license-classes";
 import { matchResultKey } from "@/lib/match-learning-log";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
@@ -69,6 +70,7 @@ export async function GET(
   // detail page can render contact info and feed the LLM summary endpoints
   // with the same shape /api/events uses.
   const raw = (rfp.raw ?? {}) as Record<string, unknown>;
+  const rawLicenses = rawLicenseRequirements(raw);
   const contact = (raw.contact ?? {}) as { name?: string; email?: string; phone?: string };
 
   return NextResponse.json(
@@ -86,7 +88,8 @@ export async function GET(
         capabilities: rfp.capabilities ?? [],
         naicsCodes: rfp.naicsCodes ?? [],
         certificationsRequired: rfp.certificationsRequired ?? [],
-        licensesRequired: rfp.licensesRequired ?? [],
+        // Prefer the RFP's own wording over the parsed class codes.
+        licensesRequired: rawLicenses.length > 0 ? rawLicenses : (rfp.licensesRequired ?? []),
         setAsideTypes: rfp.setAsideLockout ?? [],
         deliverables: rfp.deliverables ?? [],
         incumbentVendor: rfp.incumbentVendor,
@@ -126,6 +129,7 @@ export async function GET(
       primeEligible: m.primeEligible,
       subEligible: m.subEligible,
       gateFailures: m.gateFailures,
+      requirementsToCheck: m.requirementsToCheck ?? [],
       incumbent: m.incumbent,
       dataQuality: m.dataQuality,
       breakdown: m.breakdown,

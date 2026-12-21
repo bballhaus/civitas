@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { haversineMiles, isWithinHardWorkAreas, matchWorkAreas, resolveCaliforniaPlace } from "../geo-matching";
+import { haversineMiles, isWithinHardWorkAreas, matchWorkAreas, matchableLocation, resolveCaliforniaPlace } from "../geo-matching";
 
 describe("geo-matching (California hierarchy + radius)", () => {
   it("matches a city inside a county work area", () => {
@@ -99,5 +99,21 @@ describe("hard work area limits", () => {
   it("allows any city in a hard county limit", () => {
     const county = { kind: "county" as const, name: "Alameda County", isHard: true, radiusMiles: null };
     assert.equal(isWithinHardWorkAreas("Fremont, CA", [county]), true);
+  });
+});
+
+describe("locations that don't name a place", () => {
+  it("doesn't read street names or longer words as places", () => {
+    assert.equal(resolveCaliforniaPlace("1200 Orange Avenue").county, undefined);
+    assert.equal(resolveCaliforniaPlace("Lakewood, CA").county?.name === "lake", false);
+    assert.equal(resolveCaliforniaPlace("500 Orange Ave, Oakland, CA").city, "oakland");
+  });
+  it("uses a city or county agency when the location can't be placed", () => {
+    const streets = "Jefferson Street and Rubicon Street";
+    assert.equal(matchableLocation(streets, "City of San Diego"), "City of San Diego");
+    assert.equal(matchableLocation(streets, "Department of General Services"), null);
+    assert.equal(matchableLocation("California", null), null);
+    assert.equal(matchableLocation("Fresno, CA", "City of San Diego"), "Fresno, CA");
+    assert.equal(matchableLocation("Dayton, OH", null), "Dayton, OH");
   });
 });
