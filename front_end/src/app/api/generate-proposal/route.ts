@@ -1,223 +1,177 @@
 import { NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
 import { chatCompletion } from "@/lib/llm";
-import { extractTextFromPdf } from "@/lib/extraction";
+import { promptFacts } from "@/lib/prompt-facts";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { recordEvent, recordError } from "@/lib/event-log";
+import { db } from "@/db/client";
+import { rfpCache } from "@/db/schema";
+import { getFullProfile } from "@/db/queries/profile";
+import {
+  loadUserStyleReferences,
+  saveGeneratedDocument,
+} from "@/lib/generated-docs";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
-const PROMPT_WITHOUT_STYLE = `You are an expert government contracting consultant helping a vendor write a professional proposal in response to an RFP (Request for Proposal).
-
-You will be given:
-1) Complete RFP information: title, agency, description, requirements, deadline, estimated value, location, contract type, capabilities sought, certifications required, contact info, and any reference to attachments or supplementary documents
-2) The user's full profile: company name, industries, capabilities, certifications, clearances, NAICS codes, service areas (cities/counties), agency experience, contract types, and size status
-
-Your task: Write a professional proposal draft tailored to this RFP. Structure it as:
-
-1. **Executive Summary** – Brief overview of your company and why you are the right fit (2–3 paragraphs)
-2. **Understanding of Requirements** – Show you understand the scope, deliverables, and key requirements from the RFP
-3. **Approach & Methodology** – How you will execute the work, timeline, and key phases
-4. **Relevant Experience & Qualifications** – Highlight experience with similar projects, the agency if applicable, and relevant certifications
-5. **Why Choose Us** – Differentiators based on your profile that align with the RFP needs
-
-Use the user's profile extensively to personalize the proposal. Reference specific capabilities, certifications, locations, and past agency experience. Be professional and persuasive. If the RFP mentions attachments (e.g., "Attachment A", "see full packet"), acknowledge them and suggest the reader refer to those documents for additional detail. Write in first person plural ("We...", "our company"). Never refer to the vendor as "the company" or "the contractor" in the proposal text. Aim for approximately 800–1200 words. Use clear headings and short paragraphs.`;
-
-const PROMPT_WITH_STYLE = `You are an expert government contracting consultant helping a vendor write a professional proposal in response to an RFP (Request for Proposal).
+const PROMPT_WITHOUT_STYLE = `You are an expert government contracting consultant helping a vendor write a tailored, submission-ready proposal draft in response to an RFP (Request for Proposal).
 
 You will be given:
-1) Complete RFP information: title, agency, description, requirements, deadline, estimated value, location, contract type, capabilities sought, certifications required, contact info, and any reference to attachments or supplementary documents
-2) The user's full profile: company name, industries, capabilities, certifications, clearances, NAICS codes, service areas (cities/counties), agency experience, contract types, and size status
-3) Examples of the user's past successful proposals/contracts — use these as a STYLE REFERENCE
+1) Complete RFP information: title, agency, description, deliverables, requirements, deadline, estimated value, location, NAICS codes, certifications/licenses required, and evaluation criteria
+2) The user's verified company profile: company name, year founded, employee band, specialties, capabilities, licenses, certifications, NAICS codes, work areas, and agency relationships
 
-Your task: Write a professional proposal draft tailored to this RFP. Structure it as:
+Your task: Write a clear, persuasive proposal draft tailored to this exact RFP. Structure it in Markdown as:
 
-1. **Executive Summary** – Brief overview of your company and why you are the right fit (2–3 paragraphs)
-2. **Understanding of Requirements** – Show you understand the scope, deliverables, and key requirements from the RFP
-3. **Approach & Methodology** – How you will execute the work, timeline, and key phases
-4. **Relevant Experience & Qualifications** – Highlight experience with similar projects, the agency if applicable, and relevant certifications
-5. **Why Choose Us** – Differentiators based on your profile that align with the RFP needs
+## 1. Executive Summary
+Brief overview of your company, why you are the right partner for this agency, and your headline value proposition (2–3 concise paragraphs).
 
-CRITICAL STYLE INSTRUCTIONS: You MUST closely mimic the writing style, tone, vocabulary, sentence structure, and formatting patterns from the user's past proposals provided below. Pay attention to:
-- How they open sections and paragraphs
-- Their level of formality and technical detail
-- How they describe capabilities and experience
-- Their use of bullet points, numbered lists, or prose paragraphs
-- Specific phrases, transitions, and persuasive language they favor
-- How they address the client/agency
+## 2. Understanding of Scope & Requirements
+Demonstrate deep understanding of the agency's objectives, concrete deliverables, compliance requirements, and timeline constraints from the RFP.
 
-The new proposal should read as if the same person/team wrote it. Adapt the content to the new RFP while preserving the company's established voice.
+## 3. Technical Approach & Methodology
+How you will execute the work: phased plan, quality assurance, communication cadence, and risk controls tied directly to the RFP deliverables.
 
-Use the user's profile extensively to personalize the proposal. Reference specific capabilities, certifications, locations, and past agency experience. Be professional and persuasive. If the RFP mentions attachments (e.g., "Attachment A", "see full packet"), acknowledge them and suggest the reader refer to those documents for additional detail. Write in first person plural ("We...", "our company"). Never refer to the vendor as "the company" or "the contractor" in the proposal text. Aim for approximately 800–1200 words. Use clear headings and short paragraphs.`;
+## 4. Relevant Qualifications & Past Performance
+Highlight aligned capabilities, licenses, certifications, geographic coverage, and relevant agency relationships from the profile. Mark any placeholders like [Insert Project Reference] where the user should drop in a specific client name or metric rather than inventing fake projects.
 
-const REFINE_PROMPT = `You are an expert government contracting consultant. The user has received a draft proposal and has provided feedback. Your task is to produce an improved version of the proposal that incorporates their feedback.
+## 5. Compliance & Differentiators
+Summarize how your company satisfies mandatory requirements (licenses, certifications, set-asides, location) and why the agency should select you.
 
-You will be given:
-1) The RFP context and company profile
-2) The current draft proposal
-3) The user's feedback
+Rules:
+- Write in first person plural ("We...", "our team", "our company"). Never refer to the vendor as "the company" or "the contractor".
+- Never fabricate past projects, dollar figures, or certifications that are not in the profile — use bracketed placeholders like [Insert 2 relevant municipal references] when specific details are needed.
+- Aim for ~900–1300 words. Use clear headings, scannable bullets, and crisp prose.`;
 
-Incorporate the feedback thoughtfully. Preserve the overall structure and quality. Make targeted changes based on what the user asked for. If the feedback is vague, make reasonable improvements. Output the full revised proposal. Keep the proposal in first person plural (We/our). Never refer to the vendor as "the company" or "the contractor."`;
+const PROMPT_WITH_STYLE = `${PROMPT_WITHOUT_STYLE}
 
-/**
- * Fetch a document from a URL and extract its text content.
- * Supports PDF files. Returns null on failure.
- */
-async function extractTextFromUrl(url: string): Promise<string | null> {
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const buffer = Buffer.from(await response.arrayBuffer());
+CRITICAL STYLE INSTRUCTIONS:
+You are also provided excerpts from the user's own past proposals / capability statements below. Closely match their authentic voice, tone, vocabulary, formality level, and formatting conventions while adapting all substance to the new RFP. Never copy client-specific details from an old proposal into this one.`;
 
-    // Try PDF extraction
-    if (url.toLowerCase().endsWith(".pdf") || response.headers.get("content-type")?.includes("pdf")) {
-      const text = await extractTextFromPdf(buffer);
-      return text?.trim() || null;
-    }
-
-    // Try plain text for other formats
-    const text = buffer.toString("utf-8").trim();
-    return text || null;
-  } catch (e) {
-    console.warn(`[generate-proposal] Failed to extract text from ${url}:`, e);
-    return null;
-  }
-}
-
-/**
- * Fetch and extract text from multiple document URLs in parallel.
- * Returns concatenated text from all successfully extracted documents.
- */
-async function extractPastProposalTexts(urls: string[]): Promise<string> {
-  if (!urls || urls.length === 0) return "";
-
-  const results = await Promise.all(
-    urls.map((url) => extractTextFromUrl(url))
-  );
-
-  const texts = results.filter((t): t is string => t !== null && t.length > 0);
-  if (texts.length === 0) return "";
-
-  // Cap total text to ~80K chars to stay within Groq context limits
-  const MAX_TOTAL_CHARS = 80000;
-  let totalChars = 0;
-  const cappedTexts: string[] = [];
-  for (const text of texts) {
-    if (totalChars + text.length > MAX_TOTAL_CHARS) {
-      const remaining = MAX_TOTAL_CHARS - totalChars;
-      if (remaining > 500) {
-        cappedTexts.push(text.slice(0, remaining) + "\n[... truncated ...]");
-      }
-      break;
-    }
-    cappedTexts.push(text);
-    totalChars += text.length;
-  }
-
-  return cappedTexts
-    .map((text, i) => `--- Past Proposal ${i + 1} ---\n${text}`)
-    .join("\n\n");
-}
+const REFINE_PROMPT = `You are an expert government contracting consultant. The user has received a draft proposal and provided revision feedback. Produce the complete revised proposal in Markdown incorporating their feedback while preserving structure, truthfulness (no fabricated credentials), and first-person plural voice ("We"/"our").`;
 
 export async function POST(req: Request) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   try {
     const body = await req.json();
     const {
-      rfp,
-      profile,
+      rfpId,
+      rfp: providedRfp,
+      profile: providedProfile,
       currentProposal,
       feedback,
-      pastDocumentUrls,
+      usePastDocuments = true,
     }: {
-      rfp: Record<string, unknown>;
-      profile: Record<string, unknown> | null;
+      rfpId?: string;
+      rfp?: Record<string, unknown>;
+      profile?: Record<string, unknown> | null;
       currentProposal?: string;
       feedback?: string;
-      pastDocumentUrls?: string[];
+      usePastDocuments?: boolean;
     } = body;
 
-    if (!rfp) {
+    const resolvedRfpId =
+      rfpId ?? (typeof providedRfp?.id === "string" ? providedRfp.id : undefined);
+
+    let rfpContext: Record<string, unknown> | null = providedRfp ?? null;
+    if (!rfpContext && resolvedRfpId) {
+      const [row] = await db
+        .select()
+        .from(rfpCache)
+        .where(eq(rfpCache.id, resolvedRfpId))
+        .limit(1);
+      if (row) rfpContext = row as unknown as Record<string, unknown>;
+    }
+
+    if (!rfpContext) {
       return NextResponse.json(
-        { error: "rfp is required" },
-        { status: 400 }
+        { error: "rfp or valid rfpId is required" },
+        { status: 400 },
       );
     }
 
-    // Extract text from past proposals for style reference (non-blocking on failure)
-    let pastProposalText = "";
-    if (pastDocumentUrls && pastDocumentUrls.length > 0) {
-      try {
-        pastProposalText = await extractPastProposalTexts(pastDocumentUrls);
-      } catch (e) {
-        console.warn("[generate-proposal] Failed to extract past proposals:", e);
-      }
-    }
+    const fullProfile =
+      providedProfile ??
+      ((await getFullProfile(auth.userId)) as unknown as Record<string, unknown> | null);
 
-    const hasStyleReference = pastProposalText.length > 0;
+    let styleText = "";
+    let styleFilenames: string[] = [];
+    if (usePastDocuments && !currentProposal) {
+      const refs = await loadUserStyleReferences(auth.userId);
+      styleText = refs.text;
+      styleFilenames = refs.filenames;
+    }
 
     const trimmedFeedback = (feedback ?? "").trim();
-    const isRefinement = trimmedFeedback.length > 0;
+    const isRefinement = trimmedFeedback.length > 0 && Boolean(currentProposal);
 
-    let systemPrompt = hasStyleReference ? PROMPT_WITH_STYLE : PROMPT_WITHOUT_STYLE;
-    let userInput: string;
+    const systemPrompt = isRefinement
+      ? REFINE_PROMPT
+      : styleText.length > 0
+        ? PROMPT_WITH_STYLE
+        : PROMPT_WITHOUT_STYLE;
 
-    if (isRefinement && currentProposal) {
-      systemPrompt = REFINE_PROMPT;
-      userInput = `RFP context:
-${JSON.stringify(rfp, null, 2)}
-
-Company Profile:
-${profile ? JSON.stringify(profile, null, 2) : "No profile"}
-
-Current draft proposal:
----
-${currentProposal}
----
-
-User feedback:
-${trimmedFeedback}
-
-Produce the full revised proposal:`;
-    } else {
-      userInput = `RFP (full context):
-${JSON.stringify(rfp, null, 2)}
-
-Company Profile:
-${profile ? JSON.stringify(profile, null, 2) : "No company profile provided. Write a generic proposal structure."}`;
-
-      if (hasStyleReference) {
-        userInput += `
-
-STYLE REFERENCE — Past Successful Proposals (mimic this writing style closely):
-${pastProposalText}`;
-      }
-    }
+    const userInput = isRefinement
+      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${fullProfile ? JSON.stringify(fullProfile, null, 2).slice(0, 8000) : "No profile"}\n\nCurrent draft proposal:\n---\n${currentProposal}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised proposal:`
+      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${fullProfile ? JSON.stringify(fullProfile, null, 2).slice(0, 8000) : "No company profile provided."}${
+          styleText.length > 0
+            ? `\n\nSTYLE REFERENCE — Past Company Documents (mimic voice & formatting, never copy old client names):\n${styleText}`
+            : ""
+        }`;
 
     const result = await chatCompletion(
       [
-        { role: "system", content: systemPrompt },
+        { role: "system", content: `${systemPrompt}\n\n${promptFacts()}` },
         { role: "user", content: userInput },
       ],
-      { temperature: 0.4, maxTokens: 4096 }
+      { temperature: 0.4, maxTokens: 4096 },
     );
 
-    const proposal = result.content?.trim() ?? "Unable to generate proposal.";
-
-    // KPI: record (or skip silently if unauthenticated)
-    const user = await getAuthenticatedUser(req);
-    if (user?.username) {
-      const rfpId = typeof rfp.id === "string" ? rfp.id : undefined;
-      void recordEvent(
-        user.username,
-        isRefinement ? "proposal_regenerated" : "proposal_generated",
-        rfpId ? { rfpId } : {}
+    const proposal = result.content?.trim() ?? "";
+    if (!proposal) {
+      return NextResponse.json(
+        { error: "Model returned an empty proposal draft. Your previous draft was preserved." },
+        { status: 502 },
       );
     }
 
-    return NextResponse.json({ proposal });
+    let savedId: string | null = null;
+    let generatedAt: string | null = null;
+    if (resolvedRfpId) {
+      const saved = await saveGeneratedDocument(
+        auth.userId,
+        resolvedRfpId,
+        "proposal",
+        proposal,
+      );
+      savedId = saved.id;
+      generatedAt = saved.generatedAt.toISOString();
+    }
+
+    void recordEvent(
+      auth.username,
+      isRefinement ? "proposal_regenerated" : "proposal_generated",
+      {
+        ...(resolvedRfpId ? { rfpId: resolvedRfpId } : {}),
+        usedStyleReference: styleFilenames.length > 0,
+        styleDocCount: styleFilenames.length,
+      },
+    );
+
+    return NextResponse.json({
+      proposal,
+      id: savedId,
+      generatedAt,
+      usedStyleReference: styleFilenames.length > 0,
+      styleFilenames,
+    });
   } catch (err) {
     console.error("[generate-proposal] Error:", err);
-    const user = await getAuthenticatedUser(req).catch(() => null);
-    recordError(user?.username ?? null, {
+    recordError(auth.username, {
       source: "api/generate-proposal",
       code: err instanceof Error ? err.name : "UNKNOWN",
       message: err instanceof Error ? err.message : String(err),
@@ -228,7 +182,7 @@ ${pastProposalText}`;
         error:
           err instanceof Error ? err.message : "Failed to generate proposal",
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

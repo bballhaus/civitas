@@ -49,24 +49,26 @@ Cross-references to active retirements / deferrals live in
 - [ ] **Profile aggregation tests** — golden fixtures for
       `lib/claim-acceptance.ts` covering merge / dedup / overwrite
       decisions on each `field_path`.
-- [ ] **Saved RFPs → Postgres migration** — generated POE / proposal
-      markdown + match-feedback snapshot still live in the per-user S3
-      JSON blob via [`lib/user-data.ts`](../front_end/src/lib/user-data.ts)
-      and [`lib/rfp-status.ts`](../front_end/src/lib/rfp-status.ts).
-      `match_state` already carries the feedback snapshot in v2
-      columns; finish the migration so S3 user-data can be retired.
+- [x] **Generated Proposal / POE → Postgres migration** — `/api/generate-proposal`,
+      `/api/generate-plan-of-execution`, `/api/user/generated-proposal`, and
+      `/api/user/generated-poe` now persist to Postgres `generated_documents`
+      (with legacy S3 read fallback) and load past style references exclusively
+      from the authenticated user's Postgres `contracts` rows (eliminating SSRF).
+- [x] **California geographic hierarchy & radius matching** — `lib/geo-matching.ts`
+      resolves CA cities → counties → metro regions + Haversine `radiusMiles`
+      in both hard work-area gates and location scoring.
 
 ## Explainability (priority 3)
 
-- [ ] **Profile completeness indicator** — surface what fields are
-      empty and how each empty field affects match quality.
-      `profiles.completeness_score` exists; needs UI.
-- [ ] **Per-field provenance in `/profile/v2`** — `/api/profile/provenance`
-      exists but the UI doesn't yet render the "evidenced by" link
-      next to every field.
-- [ ] **Citation hover-over on match list** — extend the per-RFP card
-      to surface the strongest citation without requiring a click into
-      detail.
+- [x] **Profile completeness indicator** — `/profile/v2` now renders a
+      **Profile Completeness & Match Strength** breakdown card explaining
+      what's filled, what's missing, and how each field affects match accuracy.
+- [x] **Per-field provenance in `/profile/v2`** — wired `/api/profile/provenance`
+      into `/profile/v2` so accepted claims show their source document link
+      and verbatim snippet.
+- [x] **Citation & gap preview on match list** — `/matches` cards surface
+      the strongest evidence citation and top blocker/gap inline alongside
+      Quick Save and structured good/bad feedback.
 
 ## Security (priority 4)
 
@@ -103,12 +105,11 @@ Cross-references to active retirements / deferrals live in
       load.
 - [ ] **Error monitoring** — Sentry or Vercel Analytics for production
       error tracking (Vercel logs alone don't cluster).
-- [ ] **Decide on AI Proposal / POE generation** — the routes
-      `/api/generate-proposal` and `/api/generate-plan-of-execution`
-      remain wired up but have no UI entry point
-      (see [Retired Features](Retired-Features)). Either re-surface
-      on `/matches/[rfpId]` with a feature flag, or delete the backend
-      and the `generated_documents` table.
+- [x] **AI Proposal / POE generation (Bid Studio)** — re-surfaced on
+      `/matches/[rfpId]` via `BidStudio.tsx` with three tabs: Bid / No-Bid
+      Plan of Execution, Style-Matched Proposal Draft (with iterative
+      refinement, Markdown + DOCX export, and Postgres persistence), and
+      Form Auto-Fill Fact Sheet from verified profile data.
 
 ## Documentation (priority 7)
 

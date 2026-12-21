@@ -254,12 +254,10 @@ export default function OnboardingPage() {
         router.replace("/profile/v2");
         return;
       }
-      // First-time onboarding: drop the user into the past-proposals/contracts
-      // uploader. The /upload page lets them either drag in past work (which
-      // backfills profile fields the wizard didn't ask about — strategic
-      // goals, past performance, contract count/value, …) or skip straight
-      // through. Either way it's a continuation of onboarding, not a detour.
-      router.replace("/upload");
+      // First-time onboarding: route directly to the v2 /contracts claim-review
+      // uploader (replacing legacy /upload) so users can drop past proposals,
+      // capability statements, or licenses to auto-enrich their profile.
+      router.replace("/contracts?from=onboarding");
     } finally {
       setFinishing(false);
     }
@@ -362,6 +360,27 @@ export default function OnboardingPage() {
             );
           })}
         </div>
+
+        {/* Optional early document upload shortcut on Step 1 */}
+        {step === 1 && !editMode && (
+          <div className="mb-6 bg-gradient-to-r from-indigo-50/90 to-blue-50/90 border border-indigo-200/70 rounded-2xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Have a capability statement or past proposal handy?
+              </p>
+              <p className="text-xs text-slate-600">
+                Upload PDFs/DOCX now to auto-extract specialties, NAICS, and past agency claims — you review every field before it saves.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => router.push("/contracts?from=onboarding")}
+              className="shrink-0 px-3.5 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 shadow-sm transition-colors"
+            >
+              Upload documents first →
+            </button>
+          </div>
+        )}
 
         {/* Main card — `overflow-visible` so the NAICS combobox dropdown
             (absolute-positioned within the body) can extend past the card's

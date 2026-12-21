@@ -106,6 +106,35 @@ async function loadV2Manifests(): Promise<V2Manifest[]> {
   }
 }
 
+const MAX_ROLLUP_TEXT_CHARS = 2_000;
+const MAX_PDF_FILENAME_LEN = 240;
+
+// Legacy S3 manifests (notably Cal eProcure) contain `pdfsProcessed` entries
+// where full extracted PDF text (up to several MB per bid) was mistakenly
+// stored instead of filenames. Stripping oversized/multiline entries and
+// bounding rollup text prevents V8 `RangeError: Invalid string length` when
+// serializing all events into one JSON response.
+function sanitizeAttachmentRollup(
+  rollup: V2EnrichedEvent["attachment_rollup"]
+): V2EnrichedEvent["attachment_rollup"] {
+  if (!rollup) return null;
+  const pdfs = Array.isArray(rollup.pdfsProcessed)
+    ? rollup.pdfsProcessed.filter(
+        (entry): entry is string =>
+          typeof entry === "string" &&
+          entry.length > 0 &&
+          entry.length <= MAX_PDF_FILENAME_LEN &&
+          !entry.includes("\n") &&
+          !entry.includes("\r")
+      )
+    : [];
+  return {
+    summary: typeof rollup.summary === "string" ? rollup.summary.slice(0, MAX_ROLLUP_TEXT_CHARS) : "",
+    text: typeof rollup.text === "string" ? rollup.text.slice(0, MAX_ROLLUP_TEXT_CHARS) : "",
+    pdfsProcessed: pdfs,
+  };
+}
+
 function v2EventToRfp(e: V2EnrichedEvent) {
   return {
     id: e.id,
@@ -119,7 +148,7 @@ function v2EventToRfp(e: V2EnrichedEvent) {
     capabilities: e.capabilities,
     certifications: e.certifications,
     contractType: e.procurement_type || "RFx",
-    description: e.description,
+    description: typeof e.description === "string" ? e.description.slice(0, MAX_ROLLUP_TEXT_CHARS) : "",
     eventUrl: e.source_url,
     contactName: e.contact?.name,
     contactEmail: e.contact?.email,
@@ -135,7 +164,7 @@ function v2EventToRfp(e: V2EnrichedEvent) {
     deliverables: e.deliverables,
     contractDuration: e.contract_duration,
     evaluationCriteria: e.evaluation_criteria,
-    attachmentRollup: e.attachment_rollup,
+    attachmentRollup: sanitizeAttachmentRollup(e.attachment_rollup),
     incumbentVendor: e.incumbent_vendor ?? null,
     incumbentContractEnd: e.incumbent_contract_end ?? null,
     firstSeenAt: e.first_seen_at ?? null,

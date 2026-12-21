@@ -40,7 +40,10 @@ from webscraping.v2.models import (
 )
 from webscraping.v2.scrapers.base import BaseScraper, make_event_id
 from webscraping.v2.pipeline.normalize import normalize_event
-from webscraping.v2.pipeline.enrich import enrich_event
+from webscraping.v2.pipeline.enrich import (
+    build_description_enrichment_text,
+    enrich_event,
+)
 from webscraping.v2.pipeline.health import record_run
 
 logger = logging.getLogger(__name__)
@@ -53,8 +56,10 @@ logger = logging.getLogger(__name__)
 def _build_site_registry() -> dict[str, SiteConfig]:
     """Build the full site registry from all scraper modules."""
     from webscraping.v2.scrapers.bidsync import get_bidsync_site_configs
+    from webscraping.v2.scrapers.bonfire import get_bonfire_site_configs
     from webscraping.v2.scrapers.opengov import get_opengov_site_configs
     from webscraping.v2.scrapers.planetbids import get_planetbids_site_configs
+    from webscraping.v2.scrapers.sam_gov import get_sam_gov_site_configs
     from webscraping.v2.scrapers.spec_driven import get_spec_driven_site_configs
 
     registry: dict[str, SiteConfig] = {
@@ -75,8 +80,14 @@ def _build_site_registry() -> dict[str, SiteConfig]:
     # Add PlanetBids agencies (~43 agencies; Pasadena moved off PlanetBids)
     registry.update(get_planetbids_site_configs())
 
-    # Add OpenGov agencies (Pasadena seed; more added by discovery agent)
+    # Add OpenGov agencies (code seeds + dynamic S3 registry)
     registry.update(get_opengov_site_configs())
+
+    # Add Bonfire agencies (verified CA airports, transit, water, counties, schools)
+    registry.update(get_bonfire_site_configs())
+
+    # Add SAM.gov federal opportunities (Place of Performance = California)
+    registry.update(get_sam_gov_site_configs())
 
     # Add spec-driven sites — onboarded by the investigation agent and
     # stored as JSON in s3://.../scrapes/v2/spec_sites/{site_id}.json.
@@ -129,6 +140,14 @@ def get_scraper(site_config: SiteConfig, include_awarded: bool = False) -> BaseS
         from webscraping.v2.scrapers.opengov import OpenGovScraper
         return OpenGovScraper(site_config)
 
+    if site_config.site_id.startswith("bonfire_"):
+        from webscraping.v2.scrapers.bonfire import BonfireScraper
+        return BonfireScraper(site_config)
+
+    if site_config.site_id.startswith("sam_gov"):
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+        return SAMGovScraper(site_config, include_awarded=include_awarded)
+
     if site_config.scraper_type == ScraperType.SPEC_DRIVEN:
         from webscraping.v2.scrapers.spec_driven import SpecDrivenScraper
         return SpecDrivenScraper(site_config)
@@ -152,6 +171,32 @@ def get_s3():
     return get_s3_client()
 
 
+_MAX_PDF_FILENAME_LEN = 240
+
+
+def sanitize_event_rollup(event: EnrichedEvent) -> EnrichedEvent:
+    """Strip legacy bloated raw-text entries from attachment_rollup['pdfsProcessed'].
+
+    An earlier tuple-unpacking bug in enrich.py stored full extracted PDF text
+    instead of filenames in pdfsProcessed, inflating manifests to >200 MB.
+    """
+    rollup = event.attachment_rollup
+    if isinstance(rollup, dict):
+        pdfs = rollup.get("pdfsProcessed")
+        if isinstance(pdfs, list):
+            cleaned = [
+                p for p in pdfs
+                if isinstance(p, str)
+                and len(p) <= _MAX_PDF_FILENAME_LEN
+                and "\n" not in p
+            ]
+            if len(cleaned) != len(pdfs):
+                rollup = dict(rollup)
+                rollup["pdfsProcessed"] = cleaned
+                event.attachment_rollup = rollup
+    return event
+
+
 def load_existing_manifest(s3, source_id: str) -> dict[str, EnrichedEvent]:
     """Load existing events from S3 manifest, keyed by event ID."""
     key = f"{S3_V2_PREFIX}manifests/{source_id}/latest.json"
@@ -159,7 +204,7 @@ def load_existing_manifest(s3, source_id: str) -> dict[str, EnrichedEvent]:
         resp = s3.get_object(Bucket=S3_BUCKET, Key=key)
         data = json.loads(resp["Body"].read())
         return {
-            e["id"]: EnrichedEvent(**e)
+            e["id"]: sanitize_event_rollup(EnrichedEvent(**e))
             for e in data.get("events", [])
         }
     except Exception:
@@ -197,7 +242,9 @@ def merge_events(
                 updated.bid_results = existing_event.bid_results
             if updated.award is None and existing_event.award is not None:
                 updated.award = existing_event.award
-            merged[eid] = updated
+            if not updated.mirrored_attachments and existing_event.mirrored_attachments:
+                updated.mirrored_attachments = existing_event.mirrored_attachments
+            merged[eid] = sanitize_event_rollup(updated)
         else:
             # No longer on the site — mark as closed
             existing_event.status = EventStatus.CLOSED
@@ -282,7 +329,7 @@ def upload_manifest_cas(
             try:
                 data = json.loads(resp["Body"].read())
                 existing = {
-                    e["id"]: EnrichedEvent(**e)
+                    e["id"]: sanitize_event_rollup(EnrichedEvent(**e))
                     for e in data.get("events", [])
                 }
             except Exception as parse_err:
@@ -309,10 +356,12 @@ def upload_manifest_cas(
                     event.bid_results = prior.bid_results
                 if event.award is None and prior.award is not None:
                     event.award = prior.award
+                if not event.mirrored_attachments and prior.mirrored_attachments:
+                    event.mirrored_attachments = prior.mirrored_attachments
             event.last_seen_at = now
             event.status = EventStatus.OPEN
             event.closed_at = None
-            merged[event.id] = event
+            merged[event.id] = sanitize_event_rollup(event)
 
         # 3. Optional sweep-close of events absent from this run.
         if close_missing:
@@ -534,14 +583,25 @@ def _enrich_or_carry_forward(
     enriched = 0
     failed = 0
     for event in raw_events:
-        if not event.attachment_urls:
+        has_pdfs = bool(event.attachment_urls) or any(
+            t for t in (event.raw_metadata.get("attachment_texts") or {}).values() if t
+        )
+        has_desc = build_description_enrichment_text(event) is not None
+        if not has_pdfs and not has_desc:
             continue
         eid = make_event_id(event.source_id, event.source_event_id)
         prior = existing.get(eid)
+        source_unchanged = (
+            _attachment_urls_unchanged(prior, event)
+            and (
+                has_pdfs
+                or (prior.description or "").strip() == (event.description or "").strip()
+            )
+        ) if prior is not None else False
         if (
             prior is not None
             and _is_enrichment_healthy(prior)
-            and _attachment_urls_unchanged(prior, event)
+            and source_unchanged
         ):
             enrichments[event.source_event_id] = _extraction_from_prior(prior).model_dump()
             skipped += 1
@@ -570,94 +630,147 @@ async def run_site(
     skip_enrich: bool = False,
     skip_upload: bool = False,
     include_awarded: bool = False,
+    batch_offset: int = 0,
+    batch_size: int | None = None,
 ):
     """Run the full scrape + enrich + upload pipeline for a single site."""
     if site_id not in SITE_REGISTRY:
         raise ValueError(f"Unknown site: {site_id}. Available: {list(SITE_REGISTRY.keys())}")
 
     config = SITE_REGISTRY[site_id]
-    scraper = get_scraper(config, include_awarded=include_awarded)
+    prev_skip_mirror = os.environ.get("CIVITAS_SKIP_S3_MIRROR")
+    if skip_upload:
+        os.environ["CIVITAS_SKIP_S3_MIRROR"] = "1"
 
-    # 1. Scrape
-    logger.info(f"=== Scraping {config.name} ===")
     try:
-        raw_events = await scraper.run()
-    except Exception as e:
-        record_run(
-            source_id=site_id,
-            source_name=config.name,
-            events_scraped=0,
-            error=f"scrape failed: {e}",
-        )
-        raise
-    logger.info(f"Scraped {len(raw_events)} raw events")
+        natively_batched = False
+        if batch_size is not None and site_id == "caleprocure":
+            from webscraping.v2.scrapers.caleprocure import CalEprocureScraper
+            scraper = CalEprocureScraper(config, batch_offset=batch_offset, batch_size=batch_size)
+            natively_batched = True
+        elif batch_size is not None and site_id.startswith("planetbids_"):
+            from webscraping.v2.scrapers.planetbids import PlanetBidsScraper
+            scraper = PlanetBidsScraper(
+                config,
+                include_awarded=include_awarded,
+                batch_offset=batch_offset,
+                batch_size=batch_size,
+            )
+            # PlanetBids only slices the open-bids pass; include_awarded appends extra rows.
+            natively_batched = not include_awarded
+        elif batch_size is not None and site_id.startswith("opengov_"):
+            from webscraping.v2.scrapers.opengov import OpenGovScraper
+            scraper = OpenGovScraper(config, batch_offset=batch_offset, batch_size=batch_size)
+            natively_batched = True
+        elif batch_size is not None and site_id.startswith("bonfire_"):
+            from webscraping.v2.scrapers.bonfire import BonfireScraper
+            scraper = BonfireScraper(config, batch_offset=batch_offset, batch_size=batch_size)
+            natively_batched = True
+        elif batch_size is not None and site_id.startswith("sam_gov"):
+            from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+            scraper = SAMGovScraper(
+                config,
+                batch_offset=batch_offset,
+                batch_size=batch_size,
+                include_awarded=include_awarded,
+            )
+            natively_batched = True
+        else:
+            scraper = get_scraper(config, include_awarded=include_awarded)
 
-    if not raw_events:
-        logger.warning("No events scraped, exiting")
-        record_run(
-            source_id=site_id,
-            source_name=config.name,
-            events_scraped=0,
-            error="no events scraped",
-        )
-        return []
+        # 1. Scrape
+        logger.info(f"=== Scraping {config.name} ===")
+        try:
+            raw_events = await scraper.run()
+        except Exception as e:
+            if not skip_upload:
+                record_run(
+                    source_id=site_id,
+                    source_name=config.name,
+                    events_scraped=0,
+                    error=f"scrape failed: {e}",
+                )
+            raise
+        if batch_size is not None:
+            if not natively_batched:
+                raw_events = raw_events[batch_offset:batch_offset + batch_size]
+            elif len(raw_events) > batch_size:
+                raw_events = raw_events[:batch_size]
+        logger.info(f"Scraped {len(raw_events)} raw events")
 
-    # 2. Enrich (optional) — skips events whose prior extraction is healthy
-    #    and whose attachment_urls haven't changed since the last scrape.
-    enrichments: dict = {}
-    if not skip_enrich:
-        logger.info("=== Enriching events (PDF extraction) ===")
-        enrichments = _enrich_or_carry_forward(raw_events, config.site_id, get_s3())
+        if not raw_events:
+            logger.warning("No events scraped, exiting")
+            if not skip_upload:
+                record_run(
+                    source_id=site_id,
+                    source_name=config.name,
+                    events_scraped=0,
+                    error="no events scraped",
+                )
+            return []
 
-    # 3. Normalize
-    logger.info("=== Normalizing events ===")
-    from webscraping.v2.models import AttachmentExtraction
+        # 2. Enrich (optional) — skips events whose prior extraction is healthy
+        #    and whose attachment_urls haven't changed since the last scrape.
+        enrichments: dict = {}
+        if not skip_enrich:
+            logger.info("=== Enriching events (PDF & description extraction) ===")
+            enrichments = _enrich_or_carry_forward(raw_events, config.site_id, get_s3())
 
-    enriched_events = []
-    for event in raw_events:
-        extraction = None
-        if event.source_event_id in enrichments:
-            extraction = AttachmentExtraction(**enrichments[event.source_event_id])
-        enriched = normalize_event(event, extraction)
-        enriched_events.append(enriched)
+        # 3. Normalize
+        logger.info("=== Normalizing events ===")
+        from webscraping.v2.models import AttachmentExtraction
 
-    # 4. Merge with existing events + Upload (atomic CAS to survive
-    #    chained-Lambda concurrent writes on the same manifest)
-    if not skip_upload:
-        logger.info("=== Atomically applying scrape to S3 manifest (CAS) ===")
-        s3 = get_s3()
+        enriched_events = []
+        for event in raw_events:
+            extraction = None
+            if event.source_event_id in enrichments:
+                extraction = AttachmentExtraction(**enrichments[event.source_event_id])
+            enriched = normalize_event(event, extraction)
+            enriched_events.append(enriched)
 
-        # close_missing=True for a full scrape: events absent from this run
-        # are marked closed. The batched path uses close_missing=False.
-        upload_manifest_cas(
-            s3, config.site_id, config.name, enriched_events,
-            close_missing=True,
-        )
+        # 4. Merge with existing events + Upload (atomic CAS to survive
+        #    chained-Lambda concurrent writes on the same manifest)
+        if not skip_upload:
+            logger.info("=== Atomically applying scrape to S3 manifest (CAS) ===")
+            s3 = get_s3()
 
-        # Re-load post-CAS to get the truthy merged view for downstream
-        # operations (legacy format dump, return value).
-        merged_dict = load_existing_manifest(s3, config.site_id)
-        merged_events = list(merged_dict.values())
+            # close_missing=True for a full scrape: events absent from this run
+            # are marked closed. The batched path uses close_missing=False.
+            upload_manifest_cas(
+                s3, config.site_id, config.name, enriched_events,
+                close_missing=batch_size is None,
+            )
 
-        # Legacy format (for backward compat — only includes open events)
-        if site_id == "caleprocure":
-            open_events = [e for e in merged_events if e.status == EventStatus.OPEN]
-            upload_legacy_format(s3, open_events, enrichments)
+            # Re-load post-CAS to get the truthy merged view for downstream
+            # operations (legacy format dump, return value).
+            merged_dict = load_existing_manifest(s3, config.site_id)
+            merged_events = list(merged_dict.values())
 
-        # Push this source into Postgres + refresh Voyage embeddings.
-        notify_rfp_cache_sync(config.site_id)
+            # Legacy format (for backward compat — only includes open events)
+            if site_id == "caleprocure":
+                open_events = [e for e in merged_events if e.status == EventStatus.OPEN]
+                upload_legacy_format(s3, open_events, enrichments)
 
-        enriched_events = merged_events
+            # Push this source into Postgres + refresh Voyage embeddings.
+            notify_rfp_cache_sync(config.site_id)
 
-    record_run(
-        source_id=site_id,
-        source_name=config.name,
-        events_scraped=len(raw_events),
-        pdfs_observed=sum(len(e.attachment_urls) for e in raw_events),
-    )
+            enriched_events = merged_events
 
-    logger.info(f"=== Done: {len(enriched_events)} events processed ===")
-    return enriched_events
+            record_run(
+                source_id=site_id,
+                source_name=config.name,
+                events_scraped=len(raw_events),
+                pdfs_observed=sum(len(e.attachment_urls) for e in raw_events),
+            )
+
+        logger.info(f"=== Done: {len(enriched_events)} events processed ===")
+        return enriched_events
+    finally:
+        if skip_upload:
+            if prev_skip_mirror is None:
+                os.environ.pop("CIVITAS_SKIP_S3_MIRROR", None)
+            else:
+                os.environ["CIVITAS_SKIP_S3_MIRROR"] = prev_skip_mirror
 
 
 async def run_site_batch(
@@ -689,6 +802,16 @@ async def run_site_batch(
     elif site_id.startswith("opengov_"):
         from webscraping.v2.scrapers.opengov import OpenGovScraper
         scraper = OpenGovScraper(
+            config, batch_offset=batch_offset, batch_size=batch_size
+        )
+    elif site_id.startswith("bonfire_"):
+        from webscraping.v2.scrapers.bonfire import BonfireScraper
+        scraper = BonfireScraper(
+            config, batch_offset=batch_offset, batch_size=batch_size
+        )
+    elif site_id.startswith("sam_gov"):
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+        scraper = SAMGovScraper(
             config, batch_offset=batch_offset, batch_size=batch_size
         )
     elif config.scraper_type == ScraperType.SPEC_DRIVEN:
@@ -816,6 +939,22 @@ def main():
         action="store_true",
         help="Also scrape Awarded-status events for historical contract data (PlanetBids only)",
     )
+    parser.add_argument(
+        "--batch-offset",
+        type=int,
+        default=0,
+        help="Starting offset for bounded single-site scrape",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Max events to scrape in a single-site run (for local testing)",
+    )
+    parser.add_argument(
+        "--json-out",
+        help="Optional local path to write normalized EnrichedEvent JSON (does not touch S3)",
+    )
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
@@ -832,14 +971,20 @@ def main():
         return
 
     if args.site:
-        asyncio.run(
+        events = asyncio.run(
             run_site(
                 args.site,
                 skip_enrich=args.skip_enrich,
                 skip_upload=args.skip_upload,
                 include_awarded=args.include_awarded,
+                batch_offset=args.batch_offset,
+                batch_size=args.batch_size,
             )
         )
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8") as f:
+                json.dump([e.model_dump(mode="json") for e in events], f, indent=2)
+            logger.info(f"Wrote {len(events)} events to {args.json_out}")
     else:
         asyncio.run(
             run_all(

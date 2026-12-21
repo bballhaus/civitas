@@ -35,7 +35,7 @@ import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from webscraping.v2.agents.site_investigation import (
@@ -93,7 +93,7 @@ def save_spec_site(
         "name": name,
         "url": url,
         "spec": spec.model_dump(),
-        "onboarded_at": datetime.utcnow().isoformat(),
+        "onboarded_at": datetime.now(timezone.utc).isoformat(),
     }
     key = _spec_site_key(site_id)
     s3 = get_s3_client()
@@ -199,7 +199,7 @@ async def probe_spec(
         return result
 
     result.accepted = True
-    result.onboarded_at = datetime.utcnow().isoformat()
+    result.onboarded_at = datetime.now(timezone.utc).isoformat()
     return result
 
 
@@ -264,7 +264,7 @@ async def investigate_and_onboard(
             "name": name,
             "spec": spec.model_dump(),
             "result": asdict(result),
-            "ts": datetime.utcnow().isoformat(),
+            "ts": datetime.now(timezone.utc).isoformat(),
         })
 
     return result
@@ -465,7 +465,88 @@ async def _route_known_planetbids(
         events_scraped=len(events),
         pdfs_observed=pdfs,
         sample_titles=sample,
-        onboarded_at=datetime.utcnow().isoformat(),
+        onboarded_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def _extract_bonfire_subdomain(url: str) -> Optional[str]:
+    """Extract subdomain from https://{sub}.bonfirehub.com/..."""
+    m = _re.search(r"(?:^|//)([a-z0-9-]+)\.bonfirehub\.com", url, _re.IGNORECASE)
+    return m.group(1).lower() if m else None
+
+
+async def _route_known_bonfire(
+    url: str, agency_name: str
+) -> Optional[SpecOnboardingResult]:
+    """Cheap onboarding path for Bonfire Procurement portals (zero LLM cost)."""
+    sub = _extract_bonfire_subdomain(url)
+    if not sub:
+        return None
+    site_id = f"bonfire_{sub.replace('-', '_')}"
+    portal_url = f"https://{sub}.bonfirehub.com/portal/?tab=openOpportunities"
+
+    from webscraping.v2.models import ScraperType, SiteConfig
+    from webscraping.v2.scrapers.bonfire import BonfireScraper
+
+    cfg = SiteConfig(
+        site_id=site_id,
+        name=agency_name,
+        url=portal_url,
+        scraper_type=ScraperType.API,
+        config={"subdomain": sub, "name": agency_name, "url": portal_url},
+    )
+    scraper = BonfireScraper(cfg, batch_offset=0, batch_size=5)
+    try:
+        events = await scraper.run()
+    except Exception as e:
+        return SpecOnboardingResult(
+            site_id=site_id,
+            accepted=False,
+            spec_class="bonfire",
+            confidence="low",
+            events_scraped=0,
+            reason=f"bonfire probe failed: {e}",
+            onboarded_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    if not events:
+        return SpecOnboardingResult(
+            site_id=site_id,
+            accepted=False,
+            spec_class="bonfire",
+            confidence="low",
+            events_scraped=0,
+            reason="bonfire probe returned 0 open opportunities",
+            onboarded_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    key = f"{S3_V2_PREFIX}registry/bonfire.json"
+    s3 = get_s3_client()
+    try:
+        existing = json.loads(s3.get_object(Bucket=S3_BUCKET, Key=key)["Body"].read())
+        if not isinstance(existing, dict):
+            existing = {}
+    except Exception:
+        existing = {}
+    existing[site_id] = {
+        "subdomain": sub,
+        "name": agency_name,
+        "url": portal_url,
+    }
+    s3.put_object(
+        Bucket=S3_BUCKET,
+        Key=key,
+        Body=json.dumps(existing, indent=2),
+        ContentType="application/json",
+    )
+    return SpecOnboardingResult(
+        site_id=site_id,
+        accepted=True,
+        spec_class="bonfire",
+        confidence="high",
+        events_scraped=len(events),
+        reason=f"verified {len(events)} open Bonfire opportunities and registered in S3",
+        onboarded_at=datetime.now(timezone.utc).isoformat(),
     )
 
 
@@ -494,7 +575,7 @@ def _route_known_bidsync(
         confidence="high",
         events_scraped=0,
         reason="agency already covered by bidsync_all_ca aggregate scraper",
-        onboarded_at=datetime.utcnow().isoformat(),
+        onboarded_at=datetime.now(timezone.utc).isoformat(),
     )
 
 
@@ -552,6 +633,25 @@ async def smart_route_and_onboard(
                     source=f"smart_route:{url}",
                     summary=(
                         f"PlanetBids cheap route rejected ({cheap.reason}); "
+                        f"falling back to investigation agent"
+                    ),
+                )
+            except Exception:
+                pass
+
+    elif pg == "bonfire":
+        cheap = await _route_known_bonfire(url=url, agency_name=agency_name)
+        if cheap is not None and cheap.accepted:
+            return cheap
+        if cheap is not None and not cheap.accepted:
+            try:
+                from webscraping.v2 import issues as _issues
+                _issues.record_issue(
+                    category=_issues.CATEGORY_ROUTING_FALLBACK,
+                    severity=_issues.SEVERITY_INFO,
+                    source=f"smart_route:{url}",
+                    summary=(
+                        f"Bonfire cheap route rejected ({cheap.reason}); "
                         f"falling back to investigation agent"
                     ),
                 )

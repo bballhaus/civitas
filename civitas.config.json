@@ -1,9 +1,9 @@
 {
   "llm": {
-    "provider": "groq",
-    "model": "llama-3.1-8b-instant",
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5-20251001",
     "extraction": {
-      "model": "llama-3.1-8b-instant",
+      "model": "claude-haiku-4-5-20251001",
       "maxChars": 50000
     },
     "proposal": {

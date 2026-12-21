@@ -220,12 +220,6 @@ function NaicsPicker({
     return matches.map((m) => m.entry);
   }, [q]);
 
-  // Reset highlight when the candidate list changes — otherwise the user
-  // sees a stale focused row that doesn't match what's visible.
-  useEffect(() => {
-    setHighlighted(0);
-  }, [q]);
-
   // Click-outside closes the popover.
   useEffect(() => {
     if (!open) return;
@@ -297,6 +291,7 @@ function NaicsPicker({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setHighlighted(0);
             setOpen(true);
           }}
           onFocus={() => setOpen(true)}
@@ -755,7 +750,7 @@ export function StepNaics({ snapshot }: StepProps) {
         ) : (
           <>
             <p className="basis-full text-xs text-slate-600 -mt-1 mb-1">
-              {codes.length === 1 ? "1 code" : `${codes.length} codes`} so far — including any we derived from your specialties and capabilities. Add anything missing or remove anything that doesn't apply.
+              {codes.length === 1 ? "1 code" : `${codes.length} codes`} so far — including any we derived from your specialties and capabilities. Add anything missing or remove anything that doesn&apos;t apply.
             </p>
             {codes.map((code) => (
               <Chip key={code} variant="slate" onRemove={() => remove(code)}>
@@ -1197,10 +1192,6 @@ function CityPicker({
   }, [q]);
 
   useEffect(() => {
-    setHighlighted(0);
-  }, [q]);
-
-  useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
@@ -1263,6 +1254,7 @@ function CityPicker({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setHighlighted(0);
             setOpen(true);
           }}
           onFocus={() => setOpen(true)}

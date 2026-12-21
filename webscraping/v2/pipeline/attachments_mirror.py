@@ -17,6 +17,7 @@ original URL is still emitted to the manifest as a fallback.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Optional
 
@@ -52,6 +53,8 @@ def mirror_pdf(
     overwrite the object, which is what we want when source filenames are
     stable across scrapes.
     """
+    if os.environ.get("CIVITAS_SKIP_S3_MIRROR") == "1":
+        return None
     if not body:
         return None
     if not event_id:

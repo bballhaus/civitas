@@ -120,9 +120,20 @@ function profileToSnapshot(profile: FullProfile): OnboardingSnapshot {
   };
 }
 
+interface ProvenanceRow {
+  fieldPath: string;
+  value: string;
+  snippet: string | null;
+  confidence: number | null;
+  contractId: string | null;
+  filename: string | null;
+  documentType: string | null;
+}
+
 export default function ProfileV2Page() {
   const router = useRouter();
   const [profile, setProfile] = useState<FullProfile | null>(null);
+  const [provenance, setProvenance] = useState<ProvenanceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,13 +145,20 @@ export default function ProfileV2Page() {
   async function load() {
     setLoading(true);
     try {
-      const pRes = await fetch("/api/profile/", { cache: "no-store" });
+      const [pRes, provRes] = await Promise.all([
+        fetch("/api/profile/", { cache: "no-store" }),
+        fetch("/api/profile/provenance/", { cache: "no-store" }),
+      ]);
       if (pRes.status === 401) {
         router.replace("/login");
         return;
       }
       if (!pRes.ok) throw new Error(`Failed to load profile (${pRes.status})`);
       setProfile(await pRes.json());
+      if (provRes.ok) {
+        const d = await provRes.json();
+        setProvenance(d.provenance ?? []);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed");
     } finally {
@@ -206,18 +224,21 @@ export default function ProfileV2Page() {
           <div className="flex gap-2">
             <Link
               href="/contracts"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              Manage contracts
-            </Link>
-            <Link
-              href="/upload"
               className="px-4 py-2 rounded-xl bg-[#3C89C6] text-white text-sm font-semibold shadow-md shadow-[#3C89C6]/25 hover:bg-[#2d6fa0] transition-colors"
             >
-              Upload past work
+              Upload &amp; manage contracts
+            </Link>
+            <Link
+              href="/onboarding?edit=true"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              Run guided wizard
             </Link>
           </div>
         </div>
+
+        {/* Profile Completeness & Match Strength Breakdown */}
+        <ProfileStrengthCard profile={profile} provenance={provenance} />
 
         <EditableSection
           title="Identity"
@@ -789,4 +810,148 @@ function NotificationsEditor({ snapshot }: { snapshot: OnboardingSnapshot }) {
     </label>
   );
 }
+
+function ProfileStrengthCard({
+  profile,
+  provenance,
+}: {
+  profile: FullProfile;
+  provenance: ProvenanceRow[];
+}) {
+  const [showProvenance, setShowProvenance] = useState(false);
+
+  const checks = [
+    {
+      label: "Company identity",
+      done: Boolean(profile.companyName && profile.employeeBand),
+      impact: "Used on bid fact sheets & proposals",
+    },
+    {
+      label: "NAICS industry codes",
+      done: (profile.naicsCodes ?? []).length > 0,
+      impact: "40% of match score + prime eligibility gate",
+    },
+    {
+      label: "Specialties & capabilities",
+      done: profile.specialties.length > 0 && profile.capabilities.length > 0,
+      impact: "Powers semantic scope & deliverable matching",
+    },
+    {
+      label: "Service areas / geography",
+      done: profile.workAreas.length > 0,
+      impact: "California county, region & radius matching",
+    },
+    {
+      label: "Contract scope & budget band",
+      done: profile.scopeMinUsd !== null || profile.scopeMaxUsd !== null,
+      impact: "15% of match score — avoids mismatched bid sizes",
+    },
+    {
+      label: "Licenses & certifications",
+      done: profile.licenses.length > 0 || profile.certifications.length > 0,
+      impact: "Unlocks set-asides (SBE/DVBE/DBE) & license gates",
+    },
+    {
+      label: "Past agency relationships",
+      done: profile.agencyRelationships.length > 0,
+      impact: "Boosts win probability on familiar agencies",
+    },
+  ];
+
+  const doneCount = checks.filter((c) => c.done).length;
+  const pct = Math.min(100, Math.max(0, Math.round(profile.completenessScore)));
+
+  return (
+    <section className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 border-l-4 border-l-emerald-500 p-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+        <div>
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900">
+            Profile Completeness &amp; Match Strength
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {doneCount} of {checks.length} core matching signals filled · stronger profiles surface fewer false positives.
+          </p>
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          {provenance.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowProvenance((v) => !v)}
+              className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+            >
+              {provenance.length} verified claim{provenance.length === 1 ? "" : "s"} from docs{" "}
+              {showProvenance ? "▲" : "▼"}
+            </button>
+          )}
+          <span className="text-xl font-extrabold text-emerald-700 tabular-nums">
+            {pct}%
+          </span>
+        </div>
+      </div>
+
+      <div className="w-full h-2 rounded-full bg-slate-200/80 overflow-hidden mb-4">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-[#3C89C6] to-emerald-500 transition-all duration-300"
+          style={{ width: `${Math.max(4, pct)}%` }}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        {checks.map((c) => (
+          <div
+            key={c.label}
+            className={`rounded-xl border px-3 py-2 text-xs ${
+              c.done
+                ? "border-emerald-200/80 bg-emerald-50/50 text-slate-700"
+                : "border-amber-200/80 bg-amber-50/50 text-slate-700"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              <span className={c.done ? "text-emerald-600" : "text-amber-600"}>
+                {c.done ? "✓" : "○"}
+              </span>
+              <span className="text-slate-900">{c.label}</span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">{c.impact}</p>
+          </div>
+        ))}
+      </div>
+
+      {showProvenance && provenance.length > 0 && (
+        <div className="mt-4 pt-4 border-t border-slate-200/70">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+            Document Provenance (accepted claims)
+          </h3>
+          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+            {provenance.map((row, idx) => (
+              <div
+                key={`${row.fieldPath}-${row.value}-${idx}`}
+                className="flex flex-wrap items-baseline justify-between gap-2 text-xs bg-slate-50/80 border border-slate-200/70 rounded-lg px-3 py-2"
+              >
+                <div>
+                  <span className="font-semibold text-slate-800">{row.value}</span>
+                  <span className="text-slate-400"> · {row.fieldPath}</span>
+                  {row.snippet && (
+                    <p className="text-[11px] text-slate-500 italic mt-0.5 line-clamp-1">
+                      &ldquo;{row.snippet}&rdquo;
+                    </p>
+                  )}
+                </div>
+                {row.filename && (
+                  <Link
+                    href={row.contractId ? `/contracts/${row.contractId}/review` : "/contracts"}
+                    className="text-[11px] font-semibold text-[#3C89C6] hover:underline shrink-0"
+                  >
+                    from {row.filename}
+                  </Link>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 

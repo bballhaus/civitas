@@ -68,7 +68,7 @@ function ProfileSetupInner() {
         try {
           const parsed = JSON.parse(extracted);
           const fileInfo = uploadedFiles
-            ? JSON.parse(uploadedFiles).map((file: any) => ({
+            ? JSON.parse(uploadedFiles).map((file: Record<string, unknown>) => ({
                 ...file,
                 parsed: true, // Mark files from upload page as already parsed
               }))
@@ -148,7 +148,7 @@ function ProfileSetupInner() {
   }, [isPrefilled]);
 
   // Parse documents with backend API
-  const parseDocumentsWithBackend = async (files: File[]): Promise<any> => {
+  const parseDocumentsWithBackend = async (files: File[]): Promise<Partial<CompanyProfile>> => {
     const formData = new FormData();
     files.forEach((file) => {
       formData.append("documents", file);
@@ -165,7 +165,7 @@ function ProfileSetupInner() {
         try {
           const errorData = await response.json();
           if (errorData.details && Array.isArray(errorData.details)) {
-            const details = errorData.details.map((e: any) => 
+            const details = errorData.details.map((e: Record<string, unknown>) => 
               `${e.file || 'Unknown file'}: ${e.error || 'Unknown error'}`
             ).join('; ');
             errorMessage = errorData.error || errorMessage;
@@ -197,7 +197,7 @@ function ProfileSetupInner() {
   };
 
   // Merge extracted data with existing profile
-  const mergeProfileData = (existing: CompanyProfile, extracted: any): CompanyProfile => {
+  const mergeProfileData = (existing: CompanyProfile, extracted: Partial<CompanyProfile>): CompanyProfile => {
     // Helper to merge arrays (add unique values)
     const mergeArrays = (existing: string[], extracted: string[]): string[] => {
       const combined = [...existing, ...(extracted || [])];
@@ -265,7 +265,7 @@ function ProfileSetupInner() {
         
         // Convert base64 files back to File objects
         for (const unparsedFile of unparsedFiles) {
-          const storedFile = storedFiles.find((f: any) => f.name === unparsedFile.name);
+          const storedFile = storedFiles.find((f: Record<string, unknown>) => f.name === unparsedFile.name);
           if (storedFile && storedFile.content) {
             // Convert base64 to blob then to File
             const base64Data = storedFile.content.split(',')[1];
@@ -322,7 +322,7 @@ function ProfileSetupInner() {
     }
   };
 
-  const handleInputChange = (field: keyof CompanyProfile, value: any) => {
+  const handleInputChange = (field: keyof CompanyProfile, value: CompanyProfile[keyof CompanyProfile]) => {
     setProfile((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -882,7 +882,7 @@ function ProfileSetupInner() {
               Types of Contracts You Pursue
             </h2>
             <p className="text-sm text-slate-600 mb-4">
-              Select all contract types you're interested in
+              Select all contract types you&apos;re interested in
             </p>
 
             <SearchFirstDropdown
