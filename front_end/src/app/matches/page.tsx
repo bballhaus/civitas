@@ -644,7 +644,7 @@ function MatchCard({
 
         {m.requirementsToCheck && m.requirementsToCheck.length > 0 && (
           <p className="mb-3 text-[11px] text-slate-600 line-clamp-1">
-            <span className="font-semibold">Check requirement:</span>{" "}
+            <span className="font-semibold">Confirm you meet:</span>{" "}
             {m.requirementsToCheck.join(", ")}
           </p>
         )}

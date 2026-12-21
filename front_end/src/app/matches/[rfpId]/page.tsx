@@ -964,7 +964,7 @@ export default function RfpDetailPage() {
           )}
         </section>
 
-        <HardRequirements data={data} />
+        <Eligibility data={data} />
 
         {/* About this RFP — Claude-generated structured requirements summary
             plus the structured key-requirements fields (deliverables,
@@ -1228,11 +1228,43 @@ export default function RfpDetailPage() {
 
 const REQUIREMENT_STYLE = {
   missing: { icon: "✕", word: "Not met", row: "bg-red-50 text-red-900", badge: "bg-red-600" },
-  unrecognized: { icon: "?", word: "Check", row: "bg-amber-50 text-amber-900", badge: "bg-amber-600" },
+  unrecognized: { icon: "?", word: "Confirm", row: "bg-amber-50 text-amber-900", badge: "bg-amber-600" },
   met: { icon: "✓", word: "Met", row: "bg-emerald-50 text-emerald-900", badge: "bg-emerald-700" },
 } as const;
 
-function HardRequirements({ data }: { data: DetailResponse }) {
+// Why a row isn't green and what to do about it, by requirement label.
+const REQUIREMENT_NOTES: Record<"missing" | "unrecognized", Record<string, string>> = {
+  missing: {
+    License: "This isn't on your profile. If you hold it, add it there.",
+    Certification: "This isn't on your profile. If you hold it, add it there.",
+    "Set-aside": "Only businesses with this status can bid as prime. If you qualify, add it to your profile.",
+    "Work location": "This is outside the area you said you'll travel to.",
+    Experience: "Your profile doesn't show any past government work.",
+    Industry: "None of the industry codes on your profile are close to this one.",
+  },
+  unrecognized: {
+    License: "We can't compare this license to your profile. Make sure you hold it before you bid.",
+    Certification: "We can't compare this to your profile. Make sure you have it, or can get it, before you bid.",
+    "Set-aside": "We don't recognize this set-aside. Read the RFP to see if your business qualifies.",
+    Clearance: "Your profile doesn't cover clearances. Make sure your team has this or can get it.",
+    "Work location": "We couldn't place this location. Make sure it's somewhere you'll travel to.",
+  },
+};
+
+function RequirementIcon({ status }: { status: keyof typeof REQUIREMENT_STYLE }) {
+  const s = REQUIREMENT_STYLE[status];
+  return (
+    <span
+      aria-hidden="true"
+      className={`shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white ${s.badge}`}
+    >
+      {s.icon}
+    </span>
+  );
+}
+
+function Eligibility({ data }: { data: DetailResponse }) {
+  const [open, setOpen] = useState(false);
   const rows = [...data.hardRequirements];
   // The score is cached, so it can lag the live rows after a profile change.
   if (!data.primeEligible && !rows.some((r) => r.status === "missing")) {
@@ -1241,39 +1273,78 @@ function HardRequirements({ data }: { data: DetailResponse }) {
   const order = Object.keys(REQUIREMENT_STYLE);
   rows.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 
+  const count = (status: string) => rows.filter((r) => r.status === status).length;
+  const missing = count("missing");
+  const toConfirm = count("unrecognized");
+
   return (
     <section className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
-      <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Hard requirements</h2>
-      {rows.length === 0 ? (
-        <p className="mt-3 text-sm text-slate-600">None found in this RFP.</p>
-      ) : (
-        <ul className="mt-3 space-y-2">
-          {rows.map((r) => {
-            const s = REQUIREMENT_STYLE[r.status];
-            return (
-              <li key={`${r.label}:${r.text}`} className={`flex items-center gap-3 rounded-xl px-4 py-3 ${s.row}`}>
-                <span
-                  aria-hidden="true"
-                  className={`shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white ${s.badge}`}
-                >
-                  {s.icon}
-                </span>
-                <span className="min-w-0 flex-1 break-words">
-                  <span className="block text-xs">{r.label}</span>
-                  <span className="block text-sm font-semibold">{r.text}</span>
-                </span>
-                <span className="shrink-0 text-sm font-bold">{s.word}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {!data.primeEligible && (
-        <p className="mt-3 text-sm text-slate-600">
-          {data.subEligible
-            ? "You can't bid as prime, but you may qualify as a subcontractor."
-            : "You can't bid as prime or subcontractor with your current profile."}
-        </p>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) trackEvent("rfp_section_expanded", { rfpId: data.rfp.id, section: "eligibility" });
+          setOpen(!open);
+        }}
+        className="w-full flex items-center justify-between gap-2 text-left"
+      >
+        <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Eligibility</h2>
+        <span className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-slate-700">
+          {rows.length === 0 && <span className="font-normal text-slate-500">None found</span>}
+          {missing > 0 && (
+            <span className="flex items-center gap-1.5">
+              <RequirementIcon status="missing" /> {missing} not met
+            </span>
+          )}
+          {toConfirm > 0 && (
+            <span className="flex items-center gap-1.5">
+              <RequirementIcon status="unrecognized" /> {toConfirm} to confirm
+            </span>
+          )}
+          {rows.length > 0 && missing + toConfirm === 0 && (
+            <span className="flex items-center gap-1.5">
+              <RequirementIcon status="met" /> All met
+            </span>
+          )}
+        </span>
+        <svg className={`shrink-0 w-4 h-4 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+      </button>
+      {open && (
+        <>
+          {rows.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-600">
+              We didn&apos;t find any licenses, certifications or other requirements that limit who can bid.
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2">
+              {rows.map((r) => {
+                const s = REQUIREMENT_STYLE[r.status];
+                const note = r.status === "met" ? undefined : REQUIREMENT_NOTES[r.status][r.label];
+                return (
+                  <li key={`${r.label}:${r.text}`} className={`flex items-center gap-3 rounded-xl px-4 py-3 ${s.row}`}>
+                    <RequirementIcon status={r.status} />
+                    <span className="min-w-0 flex-1 break-words">
+                      <span className="block text-xs">
+                        {r.label}
+                        <span className="sm:hidden font-bold"> · {s.word}</span>
+                      </span>
+                      <span className="block text-sm font-semibold">{r.text}</span>
+                      {note && <span className="block mt-0.5 text-sm">{note}</span>}
+                    </span>
+                    <span className="hidden sm:block shrink-0 text-sm font-bold">{s.word}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {!data.primeEligible && (
+            <p className="mt-3 text-sm text-slate-600">
+              {data.subEligible
+                ? "You can't bid as prime, but you may qualify as a subcontractor."
+                : "You can't bid as prime or subcontractor with your current profile."}
+            </p>
+          )}
+        </>
       )}
     </section>
   );
