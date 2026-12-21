@@ -7,7 +7,7 @@
 // First entry into the tracker ('saved' from a null state) auto-seeds the
 // 7-item default task template via seedDefaultTasks.
 
-import { NextResponse, after } from "next/server";
+import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import {
   getPipelineSnapshot,
@@ -106,16 +106,15 @@ export async function PATCH(request: Request) {
         }
       }
       void recordEvent(user.username, statusEventType(status as PipelineStatus | null, null), { rfpId: id });
-      const outcomeAt = new Date();
-      after(() =>
-        logMatchOutcome({
-          userId: user.userId,
-          rfpId: id,
-          outcome: outcomeForStatus(status as PipelineStatus | null),
-          outcomeAt,
-          track,
-        }),
-      );
+      // Awaited, not deferred with after(): each outcome may refer to the one
+      // before it, so it must be stored before the client can send another.
+      await logMatchOutcome({
+        userId: user.userId,
+        rfpId: id,
+        outcome: outcomeForStatus(status as PipelineStatus | null),
+        outcomeAt: new Date(),
+        track,
+      });
     }
 
     if (submit_match_feedback && typeof submit_match_feedback === "object") {
@@ -143,17 +142,14 @@ export async function PATCH(request: Request) {
           matchScore: match_score,
           matchTier: match_tier,
         });
-        const outcomeAt = new Date();
-        after(() =>
-          logMatchOutcome({
-            userId: user.userId,
-            rfpId: id,
-            outcome: rating === "good" ? "thumbs_up" : "thumbs_down",
-            outcomeAt,
-            reason: typeof reason === "string" ? reason : undefined,
-            track,
-          }),
-        );
+        await logMatchOutcome({
+          userId: user.userId,
+          rfpId: id,
+          outcome: rating === "good" ? "thumbs_up" : "thumbs_down",
+          outcomeAt: new Date(),
+          reason: typeof reason === "string" ? reason : undefined,
+          track,
+        });
       }
     }
 
@@ -162,10 +158,7 @@ export async function PATCH(request: Request) {
       if (id && isValidRfpId(id)) {
         await removeMatchFeedback(user.userId, id);
         void recordEvent(user.username, "match_feedback_removed", { rfpId: id });
-        const outcomeAt = new Date();
-        after(() =>
-          logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt, track }),
-        );
+        await logMatchOutcome({ userId: user.userId, rfpId: id, outcome: "feedback_removed", outcomeAt: new Date(), track });
       }
     }
 

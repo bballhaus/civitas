@@ -601,6 +601,7 @@ export default function RfpDetailPage() {
     setMatchReason("");
     setSavedMatchReason("");
     setFeedbackError(null);
+    setFeedbackSaving(true);
     try {
       await pendingImpressions();
       await updateUserRfpStatus({ remove_match_feedback: rfpId, track: tab });
@@ -609,6 +610,8 @@ export default function RfpDetailPage() {
       setSavedMatchReason(previousReason);
       setMatchReason(previousReason);
       setFeedbackError(err instanceof Error ? err.message : "Failed to remove feedback");
+    } finally {
+      setFeedbackSaving(false);
     }
   }, [rfpId, matchRating, savedMatchReason, tab]);
 
