@@ -78,7 +78,12 @@ html.dark .mesh-bg {
   opacity: 0.28;
 }
 
-/* Make the dark-navy Civitas emblem clearly legible on dark surfaces */
+/* The navy logo disappears on dark surfaces, so swap in the light version */
+html.dark img[src="/logo-full.png"] {
+  content: url("/logo-full-dark.png");
+}
+
+/* The mark alone has no light version; flatten it to near-white instead */
 html.dark img[src="/logo.png"] {
   filter: brightness(0) invert(1);
   opacity: 0.92;
