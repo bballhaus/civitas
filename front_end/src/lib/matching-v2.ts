@@ -279,11 +279,12 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   return failures;
 }
 
-// Qualifying for any one listed set-aside is enough.
+// Qualifying for any one listed set-aside is enough, so one we can't read might
+// be the one the vendor meets.
 function setAsideStatus(rfp: RfpCacheRow, held: Set<string>): RequirementStatus {
   const statuses = (rfp.setAsideLockout ?? []).map((label) => checkSetAside(label, held));
   if (statuses.length === 0 || statuses.includes("met")) return "met";
-  return statuses.includes("missing") ? "missing" : "unrecognized";
+  return statuses.includes("unrecognized") ? "unrecognized" : "missing";
 }
 
 // Requirements we couldn't match to a known license or certification. They don't affect

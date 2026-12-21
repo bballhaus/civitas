@@ -429,6 +429,10 @@ test("an unrecognized requirement is flagged without blocking prime", () => {
   const onlyUnknown = matchV2(makeProfile(), makeRfp({ setAsideLockout: ["Coastal vendors"] }));
   assert.equal(onlyUnknown.primeEligible, true);
   assert.deepEqual(onlyUnknown.requirementsToCheck, ["Coastal vendors"]);
+
+  const mixed = matchV2(makeProfile(), makeRfp({ setAsideLockout: ["DVBE", "Coastal vendors"] }));
+  assert.equal(mixed.primeEligible, true);
+  assert.deepEqual(mixed.requirementsToCheck, ["DVBE", "Coastal vendors"]);
 });
 
 test("license wording kept only in raw still gates and flags", () => {
