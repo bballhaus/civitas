@@ -99,6 +99,7 @@ interface DetailResponse {
   primeEligible: boolean;
   subEligible: boolean;
   gateFailures: string[];
+  requirementsToCheck: string[];
   incumbent: {
     state: "likely" | "open_field" | "unknown";
     confidence: number | null;
@@ -1083,6 +1084,20 @@ export default function RfpDetailPage() {
             );
           })()}
         </section>
+
+        {data.requirementsToCheck.length > 0 && (
+          <div className="mb-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-slate-200 p-5">
+            <h3 className="text-sm font-bold text-slate-900">Check these requirements</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              We couldn&apos;t tell whether you meet these. They don&apos;t affect your score.
+            </p>
+            <ul className="mt-2 space-y-1 text-sm text-slate-700 list-disc pl-5">
+              {data.requirementsToCheck.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* Eligibility callouts when prime gates failed */}
         {!data.primeEligible && data.gateFailures.length > 0 && (

@@ -415,3 +415,17 @@ test("license gate: either class satisfies an either/or requirement; PE holders 
   assert.equal(matchV2(holding("C-20"), eitherOr).primeEligible, false);
   assert.equal(matchV2(holding("PE"), makeRfp({ licensesRequired: ["PE"] })).primeEligible, true);
 });
+
+// ---------------------------------------------------------------------------
+// Requirements we can't interpret
+// ---------------------------------------------------------------------------
+
+test("an unrecognized requirement is flagged without blocking prime", () => {
+  const m = matchV2(makeProfile(), makeRfp({ certificationsRequired: ["Live Scan", "ISO 9001"] }));
+  assert.deepEqual(m.requirementsToCheck, ["Live Scan"]);
+  assert.deepEqual(m.gateFailures, ["Missing certification(s): ISO 9001"]);
+
+  const onlyUnknown = matchV2(makeProfile(), makeRfp({ setAsideLockout: ["Coastal vendors"] }));
+  assert.equal(onlyUnknown.primeEligible, true);
+  assert.deepEqual(onlyUnknown.requirementsToCheck, ["Coastal vendors"]);
+});

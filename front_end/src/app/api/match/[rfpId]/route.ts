@@ -124,6 +124,7 @@ export async function GET(
       primeEligible: m.primeEligible,
       subEligible: m.subEligible,
       gateFailures: m.gateFailures,
+      requirementsToCheck: m.requirementsToCheck ?? [],
       incumbent: m.incumbent,
       dataQuality: m.dataQuality,
       breakdown: m.breakdown,

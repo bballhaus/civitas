@@ -1,5 +1,5 @@
 // Add a certification (hard or soft) to the current user's profile.
-// Hard certs gate the matcher; soft certs are bonus signals (Architecture-v2 § 9.2).
+// The matcher treats both kinds the same (lib/certifications.ts).
 
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";

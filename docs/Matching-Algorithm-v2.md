@@ -47,7 +47,7 @@ Each gate fires **only when the RFP field is non-empty**:
 | Gate | Source field | Effect on prime gate failure |
 |---|---|---|
 | License class | `rfp_cache.licenses_required` | route to sub track |
-| Hard certs | `rfp_cache.certifications_required` | route to sub track |
+| Certifications (hard or soft) | `rfp_cache.certifications_required` | route to sub track; unrecognized names are listed in `requirementsToCheck` instead of failing |
 | Set-aside lockout | `rfp_cache.set_aside_lockout` | not eligible (sub doesn't help) |
 | Hard work area | profile `work_areas.is_hard = true` | not eligible |
 | Past gov experience | `rfp_cache.requires_past_gov_exp` | route to sub track |

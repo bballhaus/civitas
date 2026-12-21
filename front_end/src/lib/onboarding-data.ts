@@ -97,21 +97,28 @@ export const LICENSE_CLASSES = [
   { value: "DIR", label: "DIR — Public Works Registration" },
 ] as const;
 
-// "Hard" certifications can disqualify (set-aside lockouts, mandatory creds).
-// "Soft" certifications are bonus signals (preferred-vendor programs, ISOs).
-// `canonicalId` matches the canonicalization map in
-// front_end/src/lib/rfp-matching.ts so matcher v2 can compare cleanly.
+// "Hard" lists business-status programs behind set-asides; "soft" lists quality
+// and safety credentials. The matcher treats both the same: if an RFP requires
+// one, holding it is what counts. Each entry needs a matching pattern in
+// lib/certifications.ts, which certifications.test.ts enforces.
 export const HARD_CERTIFICATIONS = [
   { canonicalId: "sb", displayName: "Small Business (SB)" },
+  { canonicalId: "mb", displayName: "Microbusiness (MB)" },
+  { canonicalId: "sb_pw", displayName: "Small Business for Public Works (SB-PW)" },
   { canonicalId: "dvbe", displayName: "Disabled Veteran Business Enterprise (DVBE)" },
   { canonicalId: "wbe", displayName: "Woman-Owned Business (WBE)" },
   { canonicalId: "mbe", displayName: "Minority-Owned Business (MBE)" },
   { canonicalId: "dbe", displayName: "Disadvantaged Business Enterprise (DBE)" },
+  { canonicalId: "acdbe", displayName: "Airport Concession Disadvantaged Business Enterprise (ACDBE)" },
   { canonicalId: "lbe", displayName: "Local Business Enterprise (LBE)" },
+  { canonicalId: "slbe", displayName: "Small Local Business Enterprise (SLBE)" },
+  { canonicalId: "section_3", displayName: "Section 3 Business (HUD)" },
   { canonicalId: "8a", displayName: "8(a) Business Development" },
   { canonicalId: "hubzone", displayName: "HUBZone" },
-  { canonicalId: "sdvosb", displayName: "Service-Disabled Veteran-Owned Small Business" },
+  { canonicalId: "sdvosb", displayName: "Service-Disabled Veteran-Owned Small Business (SDVOSB)" },
+  { canonicalId: "vosb", displayName: "Veteran-Owned Small Business (VOSB)" },
   { canonicalId: "wosb", displayName: "Woman-Owned Small Business (WOSB)" },
+  { canonicalId: "edwosb", displayName: "Economically Disadvantaged Woman-Owned Small Business (EDWOSB)" },
 ] as const;
 
 export const SOFT_CERTIFICATIONS = [

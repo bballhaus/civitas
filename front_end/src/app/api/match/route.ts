@@ -193,6 +193,7 @@ function shapeRow(r: CachedShapeInput, m: MatchResult) {
     primeEligible: m.primeEligible,
     subEligible: m.subEligible,
     gateFailures: m.gateFailures,
+    requirementsToCheck: m.requirementsToCheck ?? [],
     incumbentState: m.incumbent.state,
     incumbentVendor: m.incumbent.namedVendor ?? null,
     dataQuality: m.dataQuality,
