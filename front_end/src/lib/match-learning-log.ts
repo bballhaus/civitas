@@ -44,6 +44,25 @@ export type MatchOutcome =
   | "thumbs_down"
   | "feedback_removed";
 
+const FEEDBACK_OUTCOMES: MatchOutcome[] = ["thumbs_up", "thumbs_down", "feedback_removed"];
+const STATUS_OUTCOMES: MatchOutcome[] = [
+  "saved",
+  "in_progress",
+  "applied",
+  "won",
+  "lost",
+  "no_bid",
+  "status_cleared",
+];
+
+/**
+ * Whether an action only edits or undoes the previous one of its kind: a
+ * repeated rating is a reason edit, since the UI has no other way to send one.
+ */
+export function isRevision(previous: string, outcome: MatchOutcome): boolean {
+  return outcome === previous || outcome === "feedback_removed" || outcome === "status_cleared";
+}
+
 export function outcomeForStatus(status: PipelineStatus | null): MatchOutcome {
   if (status === null) return "status_cleared";
   return status === "bid_submitted" ? "applied" : status;
@@ -169,6 +188,9 @@ export async function logMatchImpressions(
  * Log a user action, linked to the impression it followed. Prefers the track
  * the user was viewing (if the caller knows it), then list impressions (which
  * have a position), then the latest. Unlinked if there is no impression.
+ *
+ * Edits and undos keep the link of the action they revise, whatever is on
+ * screen by then.
  */
 export async function logMatchOutcome(o: {
   userId: string;
@@ -179,23 +201,25 @@ export async function logMatchOutcome(o: {
   track?: MatchTrack;
 }): Promise<void> {
   try {
-    const { surface } = matchImpressions;
-    const viewedTrack = {
-      prime: sql`${surface} IN ('matches', 'detail') DESC`,
-      sub: sql`${surface} IN ('matches_sub', 'detail_sub') DESC`,
-    };
-    const [impression] = await db
-      .select({ id: matchImpressions.id })
-      .from(matchImpressions)
-      .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
-      .orderBy(
-        ...(o.track ? [viewedTrack[o.track]] : []),
-        sql`${surface} IN ('matches', 'matches_sub') DESC`,
-        desc(matchImpressions.shownAt),
+    const kind = FEEDBACK_OUTCOMES.includes(o.outcome) ? FEEDBACK_OUTCOMES : STATUS_OUTCOMES;
+    const [previous] = await db
+      .select({ outcome: matchOutcomes.outcome, impressionId: matchOutcomes.impressionId })
+      .from(matchOutcomes)
+      .where(
+        and(
+          eq(matchOutcomes.userId, o.userId),
+          eq(matchOutcomes.rfpId, o.rfpId),
+          inArray(matchOutcomes.outcome, kind),
+        ),
       )
+      .orderBy(desc(matchOutcomes.outcomeAt))
       .limit(1);
+    const impressionId =
+      previous && isRevision(previous.outcome, o.outcome)
+        ? previous.impressionId
+        : await findImpression(o);
     await db.insert(matchOutcomes).values({
-      impressionId: impression?.id ?? null,
+      impressionId,
       userId: o.userId,
       rfpId: o.rfpId,
       outcome: o.outcome,
@@ -205,4 +229,27 @@ export async function logMatchOutcome(o: {
   } catch (err) {
     console.error("[match-learning-log] outcome write failed:", err);
   }
+}
+
+async function findImpression(o: {
+  userId: string;
+  rfpId: string;
+  track?: MatchTrack;
+}): Promise<string | null> {
+  const { surface } = matchImpressions;
+  const viewedTrack = {
+    prime: sql`${surface} IN ('matches', 'detail') DESC`,
+    sub: sql`${surface} IN ('matches_sub', 'detail_sub') DESC`,
+  };
+  const [impression] = await db
+    .select({ id: matchImpressions.id })
+    .from(matchImpressions)
+    .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
+    .orderBy(
+      ...(o.track ? [viewedTrack[o.track]] : []),
+      sql`${surface} IN ('matches', 'matches_sub') DESC`,
+      desc(matchImpressions.shownAt),
+    )
+    .limit(1);
+  return impression?.id ?? null;
 }

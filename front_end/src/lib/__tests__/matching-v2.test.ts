@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
-import { impressionFeatures, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
+import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
 
@@ -416,6 +416,15 @@ test("parseImpressionBody drops bad items and rejects bad envelopes", () => {
   assert.equal(parseImpressionBody({ surface: "email", items: [] }, 50), null);
   assert.equal(parseImpressionBody({ surface: "matches", items: [ok, ok] }, 1), null);
   assert.equal(parseImpressionBody(null, 50), null);
+});
+
+test("reason edits and undos revise the previous outcome; new votes don't", () => {
+  assert.equal(isRevision("thumbs_down", "thumbs_down"), true);
+  assert.equal(isRevision("thumbs_down", "feedback_removed"), true);
+  assert.equal(isRevision("saved", "status_cleared"), true);
+  assert.equal(isRevision("thumbs_down", "thumbs_up"), false);
+  assert.equal(isRevision("feedback_removed", "thumbs_down"), false);
+  assert.equal(isRevision("saved", "applied"), false);
 });
 
 test("outcomeForStatus maps pipeline statuses to labels", () => {
