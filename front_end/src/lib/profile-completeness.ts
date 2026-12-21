@@ -154,17 +154,34 @@ export interface CompletenessItem {
   done: boolean;
   /** Share of the total score this field is worth, in percentage points. */
   points: number;
+  /**
+   * How much the displayed score rises if this field alone is added: the
+   * rounded score with it minus the rounded score now. 0 when done. Show
+   * this, not a rounded `points`: the score rounds the total once, so
+   * rounding each share on its own can overstate the gain by a point.
+   */
+  gain: number;
 }
 
+const scoreFor = (earned: number) => Math.round((earned / TOTAL_WEIGHT) * 100);
+
+const earnedWeight = (profile: CompletenessInput) =>
+  RULES.reduce((sum, r) => sum + (r.isDone(profile) ? r.weight : 0), 0);
+
 export function completenessItems(profile: CompletenessInput): CompletenessItem[] {
-  return RULES.map((r) => ({
-    key: r.key,
-    label: r.label,
-    section: r.section,
-    sectionTitle: PROFILE_SECTIONS[r.section],
-    done: r.isDone(profile),
-    points: (r.weight / TOTAL_WEIGHT) * 100,
-  }));
+  const earned = earnedWeight(profile);
+  return RULES.map((r) => {
+    const done = r.isDone(profile);
+    return {
+      key: r.key,
+      label: r.label,
+      section: r.section,
+      sectionTitle: PROFILE_SECTIONS[r.section],
+      done,
+      points: (r.weight / TOTAL_WEIGHT) * 100,
+      gain: done ? 0 : scoreFor(earned + r.weight) - scoreFor(earned),
+    };
+  });
 }
 
 /** Fields still missing, biggest score gain first. */
@@ -176,6 +193,5 @@ export function missingCompletenessItems(profile: CompletenessInput): Completene
 
 /** % of weighted profile fields populated, 0-100. */
 export function computeCompletenessScore(profile: CompletenessInput): number {
-  const earned = RULES.reduce((sum, r) => sum + (r.isDone(profile) ? r.weight : 0), 0);
-  return Math.round((earned / TOTAL_WEIGHT) * 100);
+  return scoreFor(earnedWeight(profile));
 }
