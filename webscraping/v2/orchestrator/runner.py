@@ -57,6 +57,7 @@ def _build_site_registry() -> dict[str, SiteConfig]:
     """Build the full site registry from all scraper modules."""
     from webscraping.v2.scrapers.bidsync import get_bidsync_site_configs
     from webscraping.v2.scrapers.bonfire import get_bonfire_site_configs
+    from webscraping.v2.scrapers.la_ramp import get_la_ramp_site_configs
     from webscraping.v2.scrapers.opengov import get_opengov_site_configs
     from webscraping.v2.scrapers.planetbids import get_planetbids_site_configs
     from webscraping.v2.scrapers.sam_gov import get_sam_gov_site_configs
@@ -86,6 +87,9 @@ def _build_site_registry() -> dict[str, SiteConfig]:
     # Add Bonfire agencies (verified CA airports, transit, water, counties, schools)
     registry.update(get_bonfire_site_configs())
 
+    # Add LA RAMP (City of LA open-data feed; also LA County, LADWP, LAUSD)
+    registry.update(get_la_ramp_site_configs())
+
     # Add SAM.gov federal opportunities (Place of Performance = California)
     registry.update(get_sam_gov_site_configs())
 
@@ -96,12 +100,11 @@ def _build_site_registry() -> dict[str, SiteConfig]:
 
     # Agentic sites (custom portals that aren't on PlanetBids/BidSync).
     # San Diego + Sacramento are now on PlanetBids; Oakland uses iSupplier (not scrapable).
-    # LA City (labavn.org) DNS-fails on Lambda; SF City URL was a 404 — both
-    # disabled until the agentic onboarding pipeline (which can re-discover
-    # the listing page) takes over. Keeping the entries so re-enabling is
-    # one config flip away.
+    # LA City moved from labavn.org to RAMP, now covered by la_ramp.
+    # SF City URL was a 404 — disabled until the agentic onboarding pipeline
+    # (which can re-discover the listing page) takes over. Keeping the entry
+    # so re-enabling is one config flip away.
     agentic_sites = [
-        ("la_city", "City of Los Angeles", "https://www.labavn.org/", False),
         (
             "sf_city",
             "City of San Francisco",
@@ -143,6 +146,10 @@ def get_scraper(site_config: SiteConfig, include_awarded: bool = False) -> BaseS
     if site_config.site_id.startswith("bonfire_"):
         from webscraping.v2.scrapers.bonfire import BonfireScraper
         return BonfireScraper(site_config)
+
+    if site_config.site_id == "la_ramp":
+        from webscraping.v2.scrapers.la_ramp import LARampScraper
+        return LARampScraper(site_config)
 
     if site_config.site_id.startswith("sam_gov"):
         from webscraping.v2.scrapers.sam_gov import SAMGovScraper
@@ -291,6 +298,7 @@ def upload_manifest_cas(
     source_name: str,
     new_events: list[EnrichedEvent],
     close_missing: bool = False,
+    keep_event_ids: set[str] | None = None,
     max_retries: int = 6,
 ) -> None:
     """Apply `new_events` into the latest manifest atomically via S3 ETag CAS.
@@ -309,7 +317,8 @@ def upload_manifest_cas(
          carry forward bid_results / award when this run didn't capture them).
       3. If `close_missing`, mark anything in `existing` but not in
          `new_events` as closed — only used by full-sweep `merge_events`
-         callers, NOT by the per-batch path.
+         callers, NOT by the per-batch path. `keep_event_ids` (source event
+         IDs) are left as they were: still listed, but unreadable this run.
       4. PUT with `If-Match: <etag>` (or `If-None-Match: *` if creating new).
       5. On `PreconditionFailed`, exponential-backoff retry up to max_retries.
 
@@ -366,7 +375,7 @@ def upload_manifest_cas(
         # 3. Optional sweep-close of events absent from this run.
         if close_missing:
             for eid, evt in list(merged.items()):
-                if eid not in fresh_ids:
+                if eid not in fresh_ids and evt.source_event_id not in (keep_event_ids or ()):
                     evt.status = EventStatus.CLOSED
                     if not evt.closed_at:
                         evt.closed_at = now
@@ -753,6 +762,7 @@ async def run_site(
             upload_manifest_cas(
                 s3, config.site_id, config.name, enriched_events,
                 close_missing=batch_size is None,
+                keep_event_ids=getattr(scraper, "unreadable_event_ids", None),
             )
 
             # Re-load post-CAS to get the truthy merged view for downstream

@@ -20,7 +20,7 @@ import { getFullProfile } from "@/db/queries/profile";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { matchResultKey } from "@/lib/match-learning-log";
 import { rescoreUserMatches } from "@/lib/match-rescore";
-import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
+import { notWithdrawnClause, visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
 const DEFAULT_LIMIT = 1000;
 const MAX_LIMIT = 1000;
@@ -77,6 +77,7 @@ export async function GET(request: Request) {
         isNotNull(matchState.matchData),
         gte(rfpCache.deadline, now),
         visibleRfpSourceClause(),
+        notWithdrawnClause(),
       ),
     )
     .orderBy(desc(matchState.cachedScore), asc(rfpCache.deadline))
@@ -97,7 +98,7 @@ export async function GET(request: Request) {
     const rfps = await db
       .select()
       .from(rfpCache)
-      .where(and(gte(rfpCache.deadline, now), visibleRfpSourceClause()))
+      .where(and(gte(rfpCache.deadline, now), visibleRfpSourceClause(), notWithdrawnClause()))
       .orderBy(asc(rfpCache.deadline))
       .limit(limit);
     matches = rfps.map((rfp) => {
