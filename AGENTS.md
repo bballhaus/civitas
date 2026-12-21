@@ -5,8 +5,8 @@ Guidance for AI coding agents working in this repo. Humans should start with REA
 ## Project summary
 
 Civitas helps small and medium government contractors find compatible RFPs. A Python + Playwright
-scraping pipeline (webscraping/v2) collects opportunities from 60+ California procurement portals
-(Cal eProcure, PlanetBids, BidSync, OpenGov) and writes manifests to S3. A Next.js 16 app
+scraping pipeline (webscraping/v2) collects opportunities from 180+ California procurement sources
+(Cal eProcure, PlanetBids, BidSync, OpenGov, Bonfire, SAM.gov, LA RAMP) and writes manifests to S3. A Next.js 16 app
 (front_end/) serves the UI and API routes, stores profiles and the RFP cache in Postgres (Drizzle,
 pgvector, pg_trgm), and scores each RFP against a company profile with the v2 matcher
 (front_end/src/lib/matching-v2.ts). Production runs on Vercel (app) and AWS (RDS, S3, DynamoDB,
