@@ -33,20 +33,29 @@ export interface FilterableMatch {
   capabilities: string[];
   naicsCodes: string[];
   score: number;
+  subScore?: number;
+  winProbability?: number;
+  saved?: boolean;
   primeEligible: boolean;
   subEligible: boolean;
   incumbentState: "likely" | "open_field" | "unknown";
   dataQuality: { coverage: "full" | "requirements_only" | "market_intel_only" | "thin" };
 }
 
+export type SortOption = "score" | "winProb" | "deadline" | "value" | "subScore";
+
 export interface FilterState {
   q: string;
   minScore: number;
   dueWithinDays: number | null; // null = any
+  minDaysOut: number | null; // null = any (minimum prep lead time)
   hideIncumbents: boolean;
   hideThinData: boolean;
+  savedOnly: boolean;
   eligibility: "any" | "prime" | "sub";
+  sortBy: SortOption;
   agencies: string[];
+  excludeAgencies: string[];
   locations: string[];
   sources: string[];
   capabilities: string[];
@@ -70,6 +79,23 @@ const DUE_BUCKETS = [
   { value: 7, label: "≤ 7 days" },
   { value: 14, label: "≤ 14 days" },
   { value: 30, label: "≤ 30 days" },
+  { value: 60, label: "≤ 60 days" },
+  { value: 90, label: "≤ 90 days" },
+];
+
+const MIN_LEAD_BUCKETS = [
+  { value: null as number | null, label: "Any lead time" },
+  { value: 7, label: "≥ 7 days out" },
+  { value: 14, label: "≥ 14 days out" },
+  { value: 30, label: "≥ 30 days out" },
+];
+
+const SORT_OPTIONS: { value: SortOption; label: string }[] = [
+  { value: "score", label: "Best match score" },
+  { value: "winProb", label: "Win probability" },
+  { value: "subScore", label: "Best sub score" },
+  { value: "deadline", label: "Soonest deadline" },
+  { value: "value", label: "Highest est. value" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -84,23 +110,64 @@ function parseList(v: string | null): string[] {
     .filter(Boolean);
 }
 
+const TIGHT_COMMA_RE = /,(?!\s)/;
+
+// Free-text facet values (e.g. "San Mateo County, CA" or
+// "Veterans Affairs, Department Of") contain literal commas, so serialize
+// and parse them as repeated query parameters (?loc=A&loc=B) rather than
+// comma-joining them. For backwards compatibility with older bookmarked links
+// created via Array.join(","), a single parameter value is split on commas
+// not followed by whitespace unless the URL carries `fv=2` (emitted whenever a
+// single-item facet value itself contains a tight comma like "San Jose,CA").
+function parseRepeatedList(params: URLSearchParams, key: string): string[] {
+  const values = params
+    .getAll(key)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (values.length === 1 && params.get("fv") !== "2") {
+    return values[0]
+      .split(TIGHT_COMMA_RE)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return values;
+}
+
+function parseCodeList(params: URLSearchParams, key: string): string[] {
+  return params.getAll(key).flatMap((v) => parseList(v));
+}
+
 export function parseFilters(params: URLSearchParams): FilterState {
   const dueRaw = params.get("due");
   const dueNum = dueRaw ? Number.parseInt(dueRaw, 10) : NaN;
+  const minDueRaw = params.get("minDue");
+  const minDueNum = minDueRaw ? Number.parseInt(minDueRaw, 10) : NaN;
   const elig = params.get("elig");
+  const sortRaw = params.get("sort");
+  const sortBy: SortOption =
+    sortRaw === "winProb" ||
+    sortRaw === "deadline" ||
+    sortRaw === "value" ||
+    sortRaw === "subScore"
+      ? sortRaw
+      : "score";
   return {
     q: params.get("q") ?? "",
     minScore: Number.parseInt(params.get("score") ?? "0", 10) || 0,
     dueWithinDays: Number.isFinite(dueNum) && dueNum > 0 ? dueNum : null,
+    minDaysOut: Number.isFinite(minDueNum) && minDueNum > 0 ? minDueNum : null,
     hideIncumbents: params.get("incumbent") === "hide",
     hideThinData: params.get("quality") === "hide-thin",
+    savedOnly: params.get("saved") === "1",
     eligibility: elig === "prime" || elig === "sub" ? elig : "any",
-    agencies: parseList(params.get("agency")),
-    locations: parseList(params.get("loc")),
-    sources: parseList(params.get("source")),
-    capabilities: parseList(params.get("cap")),
-    naicsCodes: parseList(params.get("naics")),
-    valueBuckets: parseList(params.get("value")).filter((v): v is ValueBucket =>
+    sortBy,
+    agencies: parseRepeatedList(params, "agency"),
+    excludeAgencies: parseRepeatedList(params, "excludeAgency"),
+    locations: parseRepeatedList(params, "loc"),
+    sources: parseCodeList(params, "source"),
+    capabilities: parseRepeatedList(params, "cap"),
+    naicsCodes: parseCodeList(params, "naics"),
+    valueBuckets: parseCodeList(params, "value").filter((v): v is ValueBucket =>
       VALUE_BUCKETS.some((b) => b.key === v),
     ),
   };
@@ -111,15 +178,23 @@ export function serializeFilters(f: FilterState): URLSearchParams {
   if (f.q) p.set("q", f.q);
   if (f.minScore > 0) p.set("score", String(f.minScore));
   if (f.dueWithinDays) p.set("due", String(f.dueWithinDays));
+  if (f.minDaysOut) p.set("minDue", String(f.minDaysOut));
   if (f.hideIncumbents) p.set("incumbent", "hide");
   if (f.hideThinData) p.set("quality", "hide-thin");
+  if (f.savedOnly) p.set("saved", "1");
   if (f.eligibility !== "any") p.set("elig", f.eligibility);
-  if (f.agencies.length) p.set("agency", f.agencies.join(","));
-  if (f.locations.length) p.set("loc", f.locations.join(","));
+  if (f.sortBy !== "score") p.set("sort", f.sortBy);
+  for (const agency of f.agencies) p.append("agency", agency);
+  for (const ex of f.excludeAgencies) p.append("excludeAgency", ex);
+  for (const loc of f.locations) p.append("loc", loc);
   if (f.sources.length) p.set("source", f.sources.join(","));
-  if (f.capabilities.length) p.set("cap", f.capabilities.join(","));
+  for (const cap of f.capabilities) p.append("cap", cap);
   if (f.naicsCodes.length) p.set("naics", f.naicsCodes.join(","));
   if (f.valueBuckets.length) p.set("value", f.valueBuckets.join(","));
+  const repeatedLists = [f.agencies, f.excludeAgencies, f.locations, f.capabilities];
+  if (repeatedLists.some((list) => list.length === 1 && TIGHT_COMMA_RE.test(list[0]))) {
+    p.set("fv", "2");
+  }
   return p;
 }
 
@@ -135,15 +210,22 @@ export function applyFilters<T extends FilterableMatch>(rows: T[], f: FilterStat
   const dueCutoff = f.dueWithinDays
     ? now + f.dueWithinDays * 24 * 60 * 60 * 1000
     : null;
+  const minDueCutoff = f.minDaysOut
+    ? now + f.minDaysOut * 24 * 60 * 60 * 1000
+    : null;
 
-  return rows.filter((m) => {
+  const filtered = rows.filter((m) => {
     if (qLower) {
-      const hay = `${m.title} ${m.agency ?? ""}`.toLowerCase();
+      const hay = `${m.title} ${m.agency ?? ""} ${m.location ?? ""}`.toLowerCase();
       if (!hay.includes(qLower)) return false;
     }
-    if (m.score < f.minScore) return false;
+    // Test the same score the card shows.
+    const useSubScore = f.eligibility === "sub" || f.sortBy === "subScore";
+    const activeScore = useSubScore ? (m.subScore ?? m.score) : m.score;
+    if (activeScore < f.minScore) return false;
     if (f.hideIncumbents && m.incumbentState === "likely") return false;
     if (f.hideThinData && m.dataQuality.coverage === "thin") return false;
+    if (f.savedOnly && !m.saved) return false;
     if (f.eligibility === "prime" && !m.primeEligible) return false;
     if (f.eligibility === "sub" && !m.subEligible) return false;
     if (dueCutoff !== null) {
@@ -151,7 +233,13 @@ export function applyFilters<T extends FilterableMatch>(rows: T[], f: FilterStat
       const t = new Date(m.deadline).getTime();
       if (Number.isNaN(t) || t > dueCutoff) return false;
     }
+    if (minDueCutoff !== null) {
+      if (!m.deadline) return false;
+      const t = new Date(m.deadline).getTime();
+      if (Number.isNaN(t) || t < minDueCutoff) return false;
+    }
     if (f.agencies.length && !f.agencies.includes(m.agency ?? "")) return false;
+    if (f.excludeAgencies.length && m.agency && f.excludeAgencies.includes(m.agency)) return false;
     if (f.locations.length && !f.locations.includes(m.location ?? "")) return false;
     if (f.sources.length && !f.sources.includes(m.sourceId)) return false;
     if (capsLower.length) {
@@ -176,6 +264,39 @@ export function applyFilters<T extends FilterableMatch>(rows: T[], f: FilterStat
     }
     return true;
   });
+
+  return sortMatches(filtered, f.sortBy, f.eligibility);
+}
+
+export function sortMatches<T extends FilterableMatch>(
+  rows: T[],
+  sortBy: SortOption,
+  eligibility: FilterState["eligibility"] = "any",
+): T[] {
+  const copy = [...rows];
+  copy.sort((a, b) => {
+    if (sortBy === "subScore" || (sortBy === "score" && eligibility === "sub")) {
+      const diff = (b.subScore ?? b.score) - (a.subScore ?? a.score);
+      if (diff !== 0) return diff;
+    } else if (sortBy === "winProb") {
+      const diff = (b.winProbability ?? b.score) - (a.winProbability ?? a.score);
+      if (diff !== 0) return diff;
+    } else if (sortBy === "deadline") {
+      const ta = a.deadline ? new Date(a.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      const tb = b.deadline ? new Date(b.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      if (ta !== tb) return ta - tb;
+    } else if (sortBy === "value") {
+      const va = a.estimatedValueUsd ?? -1;
+      const vb = b.estimatedValueUsd ?? -1;
+      if (vb !== va) return vb - va;
+    } else {
+      if (b.score !== a.score) return b.score - a.score;
+    }
+    const ta = a.deadline ? new Date(a.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+    const tb = b.deadline ? new Date(b.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+    return ta - tb;
+  });
+  return copy;
 }
 
 export function countActiveFilters(f: FilterState): number {
@@ -183,10 +304,13 @@ export function countActiveFilters(f: FilterState): number {
   if (f.q) n++;
   if (f.minScore > 0) n++;
   if (f.dueWithinDays) n++;
+  if (f.minDaysOut) n++;
   if (f.hideIncumbents) n++;
   if (f.hideThinData) n++;
+  if (f.savedOnly) n++;
   if (f.eligibility !== "any") n++;
   if (f.agencies.length) n++;
+  if (f.excludeAgencies.length) n++;
   if (f.locations.length) n++;
   if (f.sources.length) n++;
   if (f.capabilities.length) n++;
@@ -291,7 +415,7 @@ export function FilterPanel({
         <div className="relative flex-1 min-w-[200px] max-w-xs">
           <input
             type="text"
-            placeholder="Search title or agency…"
+            placeholder="Search title, agency, or city…"
             value={filters.q}
             onChange={(e) => onChange({ q: e.target.value })}
             className="w-full pl-8 pr-2 py-1.5 border border-slate-300 rounded-md bg-white text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#3C89C6] focus:border-[#3C89C6]"
@@ -307,17 +431,61 @@ export function FilterPanel({
           </svg>
         </div>
 
+        {/* Prime / Subcontractor track toggle */}
+        <div
+          role="group"
+          aria-label="Contract track"
+          className="inline-flex rounded-lg border border-slate-300 bg-slate-100/80 p-0.5 text-xs font-semibold"
+        >
+          {(
+            [
+              { value: "any", label: "All" },
+              { value: "prime", label: "Prime" },
+              { value: "sub", label: "Sub" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => onChange({ eligibility: opt.value })}
+              className={`px-2.5 py-1 rounded-md transition-colors ${
+                filters.eligibility === opt.value
+                  ? "bg-[#3C89C6] text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         <div className="h-5 w-px bg-slate-200" />
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="minScore" className="text-sm text-slate-700">Min score</label>
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="sortBy" className="text-xs font-semibold text-slate-500">Sort</label>
+          <select
+            id="sortBy"
+            value={filters.sortBy}
+            onChange={(e) => onChange({ sortBy: e.target.value as SortOption })}
+            className="px-2 py-1 border border-slate-300 rounded-md bg-white text-sm text-slate-700"
+          >
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="h-5 w-px bg-slate-200" />
+
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="minScore" className="text-xs font-semibold text-slate-500">Min</label>
           <select
             id="minScore"
             value={filters.minScore}
             onChange={(e) => onChange({ minScore: Number(e.target.value) })}
             className="px-2 py-1 border border-slate-300 rounded-md bg-white text-sm text-slate-700"
           >
-            <option value={0}>Any</option>
+            <option value={0}>Any score</option>
             <option value={15}>15+ (low)</option>
             <option value={35}>35+ (moderate)</option>
             <option value={55}>55+ (strong)</option>
@@ -325,10 +493,8 @@ export function FilterPanel({
           </select>
         </div>
 
-        <div className="h-5 w-px bg-slate-200" />
-
-        <div className="flex items-center gap-2">
-          <label htmlFor="due" className="text-sm text-slate-700">Due within</label>
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="due" className="text-xs font-semibold text-slate-500">Due</label>
           <select
             id="due"
             value={filters.dueWithinDays ?? ""}
@@ -345,9 +511,25 @@ export function FilterPanel({
           </select>
         </div>
 
-        <div className="h-5 w-px bg-slate-200" />
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="minDue" className="text-xs font-semibold text-slate-500">Lead time</label>
+          <select
+            id="minDue"
+            value={filters.minDaysOut ?? ""}
+            onChange={(e) =>
+              onChange({ minDaysOut: e.target.value ? Number(e.target.value) : null })
+            }
+            className="px-2 py-1 border border-slate-300 rounded-md bg-white text-sm text-slate-700"
+          >
+            {MIN_LEAD_BUCKETS.map((b) => (
+              <option key={b.label} value={b.value ?? ""}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
-        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+        <label className="flex items-center gap-1.5 text-sm text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={filters.hideIncumbents}
@@ -355,6 +537,16 @@ export function FilterPanel({
             className="rounded text-[#3C89C6] focus:ring-[#3C89C6]"
           />
           <span>Hide incumbents</span>
+        </label>
+
+        <label className="flex items-center gap-1.5 text-sm text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={filters.savedOnly}
+            onChange={(e) => onChange({ savedOnly: e.target.checked })}
+            className="rounded text-[#3C89C6] focus:ring-[#3C89C6]"
+          />
+          <span>Saved only</span>
         </label>
 
         <button
@@ -429,6 +621,13 @@ export function FilterPanel({
             facets={facets.agencies}
             selected={filters.agencies}
             onChange={(next) => onChange({ agencies: next })}
+          />
+
+          <FacetCheckboxList
+            label="Exclude agencies (blacklist)"
+            facets={facets.agencies}
+            selected={filters.excludeAgencies}
+            onChange={(next) => onChange({ excludeAgencies: next })}
           />
 
           <FacetCheckboxList

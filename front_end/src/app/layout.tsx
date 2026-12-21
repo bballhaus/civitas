@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
 import "./globals.css";
-import { PrefetchEvents } from "@/components/PrefetchEvents";
 import { KpiInit } from "@/components/KpiInit";
 
 const geistSans = Geist({
@@ -16,8 +15,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Civitas",
-  description: "Civitas AI",
+  title: "Civitas: government contract matching",
+  description: "Find California government RFPs that fit your business, and see why each one matches.",
 };
 
 export default async function RootLayout({
@@ -34,7 +33,6 @@ export default async function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
-        <PrefetchEvents />
         <KpiInit />
         {children}
       </body>

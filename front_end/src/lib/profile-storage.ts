@@ -67,7 +67,7 @@ function jsonToProfile(raw: Record<string, unknown>): UserProfile {
     contract_types: (raw.contract_types as string[]) || [],
     created_at: (raw.created_at as string) || "",
     updated_at: (raw.updated_at as string) || "",
-    uploaded_documents: (raw.uploaded_documents as any[]) || [],
+    uploaded_documents: (raw.uploaded_documents as UserProfile["uploaded_documents"]) || [],
   };
 }
 

@@ -23,7 +23,7 @@ function getJwtSecret(): Uint8Array {
 
 const JWT_EXPIRY_DAYS = config.auth.jwtExpiryDays;
 const JWT_EXPIRY_HOURS = JWT_EXPIRY_DAYS * 24;
-const AUTH_COOKIE_NAME = "civitas_session";
+export const AUTH_COOKIE_NAME = "civitas_session";
 
 // ── JWT ──
 

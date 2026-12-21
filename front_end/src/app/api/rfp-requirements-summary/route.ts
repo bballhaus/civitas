@@ -37,6 +37,11 @@ Formatting rules:
 - If the RFP description is too brief to extract specific deliverables, say so clearly and recommend reviewing the attached documents`;
 
 export async function POST(req: Request) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   try {
     const body = await req.json();
     const {
@@ -53,7 +58,7 @@ export async function POST(req: Request) {
     }
 
     const description = (rfp.description as string) || "";
-    const attachmentRollup = (rfp as any).attachmentRollup;
+    const attachmentRollup = rfp.attachmentRollup as Record<string, unknown> | undefined;
     if (!description.trim()) {
       return NextResponse.json(
         { error: "RFP description is required" },
@@ -67,10 +72,11 @@ export async function POST(req: Request) {
     const attachmentSlice = 3000;
 
     // Build structured attachment context for the LLM
+    const rfpRec = rfp as Record<string, unknown>;
     const naicsCodes = Array.isArray(rfp.naicsCodes) ? (rfp.naicsCodes as string[]).join(", ") : "";
-    const clearances = Array.isArray((rfp as any).clearancesRequired) ? ((rfp as any).clearancesRequired as string[]).join(", ") : "";
-    const setAsides = Array.isArray((rfp as any).setAsideTypes) ? ((rfp as any).setAsideTypes as string[]).join(", ") : "";
-    const deliverables = Array.isArray((rfp as any).deliverables) ? ((rfp as any).deliverables as string[]).join(", ") : "";
+    const clearances = Array.isArray(rfpRec.clearancesRequired) ? (rfpRec.clearancesRequired as string[]).join(", ") : "";
+    const setAsides = Array.isArray(rfpRec.setAsideTypes) ? (rfpRec.setAsideTypes as string[]).join(", ") : "";
+    const deliverables = Array.isArray(rfpRec.deliverables) ? (rfpRec.deliverables as string[]).join(", ") : "";
 
     const input = `RFP context:
 Title: ${rfp.title ?? "N/A"}
@@ -86,7 +92,7 @@ Clearances required: ${clearances || "N/A"}
 Set-aside types: ${setAsides || "N/A"}
 Deliverables: ${deliverables || "N/A"}
 Estimated value: ${rfp.estimatedValue ?? "N/A"}
-Contract duration: ${(rfp as any).contractDuration ?? "N/A"}
+Contract duration: ${String(rfpRec.contractDuration ?? "N/A")}
 
 Full description:
 ${description.slice(0, descriptionSlice)}

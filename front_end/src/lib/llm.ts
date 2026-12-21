@@ -109,6 +109,54 @@ async function callAnthropic(
 }
 
 // ---------------------------------------------------------------------------
+// Provider resolution with graceful key-aware fallback
+// ---------------------------------------------------------------------------
+const DEFAULT_MODELS: Record<"anthropic" | "openai" | "groq", string> = {
+  anthropic: "claude-haiku-4-5-20251001",
+  openai: "gpt-4o-mini",
+  groq: "llama-3.1-8b-instant",
+};
+
+function hasProviderKey(provider: "anthropic" | "openai" | "groq"): boolean {
+  if (provider === "anthropic") return Boolean(config.llm.anthropicApiKey);
+  if (provider === "openai") return Boolean(config.llm.openaiApiKey);
+  return Boolean(config.llm.groqApiKey);
+}
+
+function resolveProviderAndModel(opts: ChatCompletionOptions): {
+  provider: "anthropic" | "openai" | "groq";
+  model: string;
+} {
+  const requested = (opts.provider ?? config.llm.provider) as
+    | "anthropic"
+    | "openai"
+    | "groq";
+  if (hasProviderKey(requested)) {
+    return {
+      provider: requested,
+      model: opts.model ?? config.llm.model ?? DEFAULT_MODELS[requested],
+    };
+  }
+  const fallbackOrder: ("anthropic" | "openai" | "groq")[] = [
+    "anthropic",
+    "openai",
+    "groq",
+  ];
+  for (const candidate of fallbackOrder) {
+    if (hasProviderKey(candidate)) {
+      return {
+        provider: candidate,
+        model: DEFAULT_MODELS[candidate],
+      };
+    }
+  }
+  return {
+    provider: requested,
+    model: opts.model ?? config.llm.model ?? DEFAULT_MODELS[requested],
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 export async function chatCompletion(
@@ -116,19 +164,20 @@ export async function chatCompletion(
   options?: ChatCompletionOptions
 ): Promise<ChatCompletionResult> {
   const opts = options ?? {};
-  const provider = opts.provider ?? config.llm.provider;
+  const { provider, model } = resolveProviderAndModel(opts);
+  const resolvedOpts: ChatCompletionOptions = { ...opts, provider, model };
 
   let content: string;
   switch (provider) {
     case "openai":
-      content = await callOpenAI(messages, opts);
+      content = await callOpenAI(messages, resolvedOpts);
       break;
     case "anthropic":
-      content = await callAnthropic(messages, opts);
+      content = await callAnthropic(messages, resolvedOpts);
       break;
     case "groq":
     default:
-      content = await callGroq(messages, opts);
+      content = await callGroq(messages, resolvedOpts);
       break;
   }
 
@@ -152,10 +201,11 @@ export async function* chatCompletionStream(
   options?: ChatCompletionOptions
 ): AsyncGenerator<string, void, void> {
   const opts = options ?? {};
-  const provider = opts.provider ?? config.llm.provider;
+  const { provider, model } = resolveProviderAndModel(opts);
+  const resolvedOpts: ChatCompletionOptions = { ...opts, provider, model };
 
   if (provider !== "anthropic") {
-    const result = await chatCompletion(messages, opts);
+    const result = await chatCompletion(messages, resolvedOpts);
     if (result.content) yield result.content;
     return;
   }
@@ -165,14 +215,14 @@ export async function* chatCompletionStream(
   const nonSystemMsgs = messages.filter((m) => m.role !== "system");
 
   const stream = client.messages.stream({
-    model: opts.model ?? config.llm.model,
+    model,
     system: systemMsg?.content,
     messages: nonSystemMsgs.map((m) => ({
       role: m.role as "user" | "assistant",
       content: m.content,
     })),
-    temperature: opts.temperature,
-    max_tokens: opts.maxTokens ?? 1024,
+    temperature: resolvedOpts.temperature,
+    max_tokens: resolvedOpts.maxTokens ?? 1024,
   });
 
   // Iterate raw events for broad SDK-version compatibility (older SDKs

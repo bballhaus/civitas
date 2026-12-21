@@ -65,6 +65,8 @@ export async function GET(request: Request) {
       naicsCodes: rfpCache.naicsCodes,
       cachedScore: matchState.cachedScore,
       matchData: matchState.matchData,
+      pipelineStatus: matchState.status,
+      feedback: matchState.feedbackRating,
     })
     .from(matchState)
     .innerJoin(rfpCache, eq(matchState.rfpId, rfpCache.id))
@@ -111,6 +113,8 @@ export async function GET(request: Request) {
           capabilities: rfp.capabilities,
           naicsCodes: rfp.naicsCodes,
           cachedScore: m.score,
+          pipelineStatus: "none",
+          feedback: null,
         },
         m,
       );
@@ -157,9 +161,21 @@ interface CachedShapeInput {
   capabilities: string[] | null;
   naicsCodes: string[] | null;
   cachedScore: number | null;
+  pipelineStatus: string | null;
+  feedback: string | null;
 }
 
 function shapeRow(r: CachedShapeInput, m: MatchResult) {
+  const citationRow = m.breakdown.find(
+    (b) =>
+      (b.status === "strong" || b.status === "partial") &&
+      (b.rfpPhrase || b.profileClaim),
+  );
+  const gapRow = m.breakdown.find(
+    (b) => b.status === "missing" || b.status === "weak",
+  );
+  const status = r.pipelineStatus ?? "none";
+
   return {
     rfpId: r.rfpId,
     title: r.title,
@@ -171,13 +187,31 @@ function shapeRow(r: CachedShapeInput, m: MatchResult) {
     capabilities: r.capabilities ?? [],
     naicsCodes: r.naicsCodes ?? [],
     score: m.score,
+    subScore: m.subTrack.score,
     winProbability: m.winProbability,
     tier: m.tier,
     primeEligible: m.primeEligible,
     subEligible: m.subEligible,
+    gateFailures: m.gateFailures,
     incumbentState: m.incumbent.state,
     incumbentVendor: m.incumbent.namedVendor ?? null,
     dataQuality: m.dataQuality,
+    pipelineStatus: status,
+    saved: status !== "none" && status !== "archived" && status !== "not_pursuing",
+    feedback: r.feedback,
+    topCitation: citationRow
+      ? {
+          category: citationRow.category,
+          rfpPhrase: citationRow.rfpPhrase ?? null,
+          profileClaim: citationRow.profileClaim ?? null,
+        }
+      : null,
+    topGap: gapRow
+      ? {
+          category: gapRow.category,
+          detail: gapRow.detail,
+        }
+      : null,
     // Same trim as the pre-cache route: list view gets at most 3 reasons.
     topReasons: m.breakdown
       .filter((b) => b.status === "strong" || b.status === "partial")

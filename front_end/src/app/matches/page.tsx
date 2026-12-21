@@ -24,7 +24,7 @@ import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/AppHeader";
 import { MeshBackground } from "@/components/MeshBackground";
 import { trackEvent } from "@/lib/event-tracker";
-import { endImpressionSession, observeImpression } from "@/lib/impression-tracker";
+import { confirmImpression, endImpressionSession, observeImpression } from "@/lib/impression-tracker";
 import {
   FilterPanel,
   applyFilters,
@@ -43,12 +43,26 @@ interface MatchListItem {
   capabilities: string[];
   naicsCodes: string[];
   score: number;
+  subScore?: number;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
   primeEligible: boolean;
   subEligible: boolean;
+  gateFailures?: string[];
   incumbentState: "likely" | "open_field" | "unknown";
   incumbentVendor: string | null;
+  pipelineStatus?: string | null;
+  saved?: boolean;
+  feedback?: string | null;
+  topCitation?: {
+    category: string;
+    rfpPhrase: string | null;
+    profileClaim: string | null;
+  } | null;
+  topGap?: {
+    category: string;
+    detail: string;
+  } | null;
   dataQuality: {
     sourceId: string;
     hasPdfExtraction: boolean;
@@ -57,6 +71,17 @@ interface MatchListItem {
   };
   topReasons: { category: string; status: string; detail: string }[];
 }
+
+const PAGE_SIZE = 30;
+
+const REJECTION_REASONS = [
+  "Wrong industry / scope",
+  "Out of service area",
+  "Too big / too small",
+  "Likely incumbent",
+  "Missing license or cert",
+  "Not enough lead time",
+] as const;
 
 interface MatchResponse {
   count: number;
@@ -81,7 +106,7 @@ const COVERAGE_LABEL: Record<MatchListItem["dataQuality"]["coverage"], { label: 
   full: { label: "Full data", tone: "bg-emerald-50 text-emerald-700 border-emerald-200" },
   requirements_only: { label: "Requirements only", tone: "bg-blue-50 text-blue-700 border-blue-200" },
   market_intel_only: { label: "Market intel only", tone: "bg-violet-50 text-violet-700 border-violet-200" },
-  thin: { label: "Thin data", tone: "bg-amber-50 text-amber-700 border-amber-200" },
+  thin: { label: "Limited data", tone: "bg-amber-50 text-amber-700 border-amber-200" },
 };
 
 function formatUsd(n: number | null): string {
@@ -97,10 +122,9 @@ function formatDeadline(raw: string | null): string {
   if (Number.isNaN(d.getTime())) return raw;
   const diffDays = Math.ceil((d.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
   if (diffDays < 0) return "Past";
-  if (diffDays === 0) return "Today";
-  if (diffDays === 1) return "Tomorrow";
-  if (diffDays <= 7) return `${diffDays}d`;
-  if (diffDays <= 30) return `${diffDays}d`;
+  if (diffDays === 0) return "today";
+  if (diffDays === 1) return "tomorrow";
+  if (diffDays <= 30) return `in ${diffDays} days`;
   return d.toLocaleDateString();
 }
 
@@ -174,6 +198,11 @@ function MatchesPageInner() {
     () => (data ? applyFilters(data.matches, filters) : []),
     [data, filters],
   );
+
+  // Render in pages; a full catalog is several hundred cards. The count resets
+  // whenever the filters change.
+  const [paging, setPaging] = useState({ filters, count: PAGE_SIZE });
+  const visibleCount = paging.filters === filters ? paging.count : PAGE_SIZE;
 
   // Page view, filter-change diff, result count, and impression tracking.
   // Filters object on this page is a Record-shaped state — diff every key,
@@ -283,10 +312,13 @@ function MatchesPageInner() {
           <div className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 border-l-4 border-l-red-500 p-6">
             <h2 className="text-lg font-bold text-red-700">Couldn&apos;t load matches</h2>
             <p className="text-sm text-slate-600 mt-2">{error}</p>
-            <p className="text-xs text-slate-500 mt-4">
-              If you just signed up, the rfp_cache table might be empty.
-              Run <code className="px-1 py-0.5 bg-slate-100 rounded">npm run rfp-cache:populate</code> on the server.
-            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 text-sm font-semibold text-[#3C89C6] hover:underline"
+            >
+              Try again
+            </button>
           </div>
         </main>
       </div>
@@ -354,16 +386,46 @@ function MatchesPageInner() {
             )}
             {data?.matches.length === 0 && (
               <p className="text-xs text-slate-500 mt-3">
-                If your rfp_cache is empty, run{" "}
-                <code className="px-1 py-0.5 bg-slate-100 rounded">npm run rfp-cache:populate</code> on the server.
+                New RFPs show up here as soon as they&apos;re collected and scored.
               </p>
             )}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {filtered.map((m, idx) => (
-              <MatchCard key={m.rfpId} m={m} position={idx} />
+            {filtered.slice(0, visibleCount).map((m, idx) => (
+              <MatchCard
+                key={m.rfpId}
+                m={m}
+                position={idx}
+                subMode={filters.eligibility === "sub" || filters.sortBy === "subScore"}
+                onUpdateItem={(rfpId, patch) =>
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          matches: prev.matches.map((row) =>
+                            row.rfpId === rfpId ? { ...row, ...patch } : row,
+                          ),
+                        }
+                      : prev,
+                  )
+                }
+              />
             ))}
+          </div>
+        )}
+        {filtered.length > visibleCount && (
+          <div className="mt-8 text-center">
+            <button
+              type="button"
+              onClick={() => setPaging({ filters, count: visibleCount + PAGE_SIZE })}
+              className="px-5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-700 shadow-sm hover:border-[#3C89C6] hover:text-[#3C89C6] transition-colors"
+            >
+              Show more matches
+            </button>
+            <p className="mt-2 text-xs text-slate-500">
+              Showing {visibleCount} of {filtered.length}
+            </p>
           </div>
         )}
       </main>
@@ -371,36 +433,122 @@ function MatchesPageInner() {
   );
 }
 
-function MatchCard({ m, position }: { m: MatchListItem; position: number }) {
+function MatchCard({
+  m,
+  position,
+  subMode,
+  onUpdateItem,
+}: {
+  m: MatchListItem;
+  position: number;
+  subMode: boolean;
+  onUpdateItem: (rfpId: string, patch: Partial<MatchListItem>) => void;
+}) {
   const tier = TIER_STYLES[m.tier];
   const coverage = COVERAGE_LABEL[m.dataQuality.coverage];
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [busySave, setBusySave] = useState(false);
+  const [busyFb, setBusyFb] = useState(false);
+  const [showRejectPicker, setShowRejectPicker] = useState(false);
 
-  const cardRef = useRef<HTMLAnchorElement>(null);
+  const hasActivePipelineStage =
+    Boolean(m.pipelineStatus) &&
+    m.pipelineStatus !== "saved" &&
+    m.pipelineStatus !== "none";
+
+  const toggleSave = async () => {
+    if (hasActivePipelineStage) return;
+    setBusySave(true);
+    const nextSaved = !m.saved;
+    onUpdateItem(m.rfpId, {
+      saved: nextSaved,
+      pipelineStatus: nextSaved ? "saved" : null,
+    });
+    try {
+      await confirmImpression(cardRef.current);
+      const res = await fetch("/api/user/rfp-status/", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          set_status: { rfp_id: m.rfpId, status: nextSaved ? "saved" : null },
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to update status");
+    } catch {
+      onUpdateItem(m.rfpId, {
+        saved: !nextSaved,
+        pipelineStatus: !nextSaved ? "saved" : null,
+      });
+    } finally {
+      setBusySave(false);
+    }
+  };
+
+  const displayScore = subMode && m.subScore !== undefined ? m.subScore : m.score;
+
+  const submitFeedback = async (value: "good" | "bad", reason?: string) => {
+    setBusyFb(true);
+    setShowRejectPicker(false);
+    const removing = m.feedback === value && !reason;
+    const nextFb = removing ? null : value;
+    onUpdateItem(m.rfpId, { feedback: nextFb });
+    try {
+      await confirmImpression(cardRef.current);
+      const res = await fetch("/api/user/rfp-status/", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          removing
+            ? { remove_match_feedback: m.rfpId }
+            : {
+                submit_match_feedback: {
+                  rfp_id: m.rfpId,
+                  rating: value,
+                  reason: reason ?? undefined,
+                  match_score: displayScore,
+                  match_tier: m.tier,
+                },
+              },
+        ),
+      });
+      if (!res.ok) throw new Error("Failed to update feedback");
+    } catch {
+      onUpdateItem(m.rfpId, { feedback: m.feedback ?? null });
+    } finally {
+      setBusyFb(false);
+    }
+  };
+
+  // Learning log: report the card once it has actually been seen. Sub mode
+  // ranks and displays a different score, so it is a separate surface.
   const { rfpId, score } = m;
+  const surface = subMode ? "matches_sub" : "matches";
   useEffect(() => {
     if (!cardRef.current) return;
-    return observeImpression(cardRef.current, { rfpId, score, position: position + 1 });
-  }, [rfpId, score, position]);
+    return observeImpression(cardRef.current, { surface, rfpId, score, position: position + 1 });
+  }, [surface, rfpId, score, position]);
 
   return (
-    <Link
+    <div
       ref={cardRef}
-      href={`/matches/${encodeURIComponent(m.rfpId)}`}
-      onClick={() =>
-        trackEvent("rfp_viewed", {
-          rfpId: m.rfpId,
-          source: "matches",
-          position,
-          matchTier: m.tier,
-          matchScore: m.score,
-        })
-      }
-      className="block bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 ease-out overflow-hidden group"
+      className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 ease-out overflow-hidden group flex flex-col"
     >
-      <div className="p-5 border-l-4" style={{ borderLeftColor: tierAccent(m.tier) }}>
-        {/* Top row: score + win_prob */}
+      <div className="p-5 border-l-4 flex-1 flex flex-col" style={{ borderLeftColor: tierAccent(m.tier) }}>
+        {/* Top row: clickable title + score */}
         <div className="flex items-start justify-between gap-3 mb-3">
-          <div className="min-w-0 flex-1">
+          <Link
+            href={`/matches/${encodeURIComponent(m.rfpId)}`}
+            onClick={() =>
+              trackEvent("rfp_viewed", {
+                rfpId: m.rfpId,
+                source: "matches",
+                position,
+                matchTier: m.tier,
+                matchScore: m.score,
+              })
+            }
+            className="min-w-0 flex-1"
+          >
             <h3 className="font-bold text-slate-900 text-sm leading-snug line-clamp-2 group-hover:text-[#3C89C6] transition-colors">
               {m.title}
             </h3>
@@ -408,8 +556,13 @@ function MatchCard({ m, position }: { m: MatchListItem; position: number }) {
               {m.agency ?? "Unknown agency"}
               {m.location ? ` · ${m.location}` : ""}
             </p>
-          </div>
-          <ScoreBadges score={m.score} winProbability={m.winProbability} tier={m.tier} />
+          </Link>
+          <ScoreBadges
+            score={displayScore}
+            winProbability={m.winProbability}
+            tier={m.tier}
+            isSubScore={subMode && m.subScore !== undefined}
+          />
         </div>
 
         {/* Chips row */}
@@ -434,29 +587,137 @@ function MatchCard({ m, position }: { m: MatchListItem; position: number }) {
           )}
           {!m.primeEligible && m.subEligible && (
             <span className="inline-flex items-center px-2 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200 text-xs font-semibold">
-              Sub track
+              Sub track{m.subScore ? ` (${m.subScore})` : ""}
             </span>
           )}
         </div>
 
         {/* Reasons */}
         {m.topReasons.length > 0 && (
-          <ul className="space-y-1 mb-3">
+          <ul className="space-y-1 mb-2.5">
             {m.topReasons.slice(0, 2).map((r) => (
-              <li key={r.category} className="text-xs text-slate-600 line-clamp-1">
+              <li key={r.category} className="text-xs text-slate-600 line-clamp-2">
                 <span className="font-semibold text-slate-700">{r.category}:</span> {r.detail}
               </li>
             ))}
           </ul>
         )}
 
-        {/* Footer */}
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
-          <span>{formatUsd(m.estimatedValueUsd)}</span>
-          <span className="font-semibold text-slate-700">{formatDeadline(m.deadline)}</span>
+        {/* Key gap strip */}
+        {(m.topGap || (m.gateFailures && m.gateFailures.length > 0)) && (
+          <div className="mb-3 space-y-1 text-[11px] bg-slate-50/80 border border-slate-200/70 rounded-lg px-2.5 py-2">
+            {m.gateFailures && m.gateFailures.length > 0 ? (
+              <p className="text-red-700 line-clamp-1">
+                <span className="font-semibold">Prime blocker:</span> {m.gateFailures[0]}
+              </p>
+            ) : m.topGap ? (
+              <p className="text-amber-700 line-clamp-1">
+                <span className="font-semibold">Gap ({m.topGap.category}):</span> {m.topGap.detail}
+              </p>
+            ) : null}
+          </div>
+        )}
+
+        {/* Optional structured rejection reason picker */}
+        {showRejectPicker && (
+          <div className="mb-3 p-2.5 rounded-lg bg-red-50/80 border border-red-200">
+            <p className="text-[11px] font-semibold text-red-800 mb-1.5">
+              Why isn&apos;t this a good match?
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {REJECTION_REASONS.map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => void submitFeedback("bad", reason)}
+                  className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white border border-red-200 text-red-700 hover:bg-red-100 transition-colors"
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Footer: value + deadline + quick actions */}
+        <div className="mt-auto flex items-center justify-between gap-2 text-xs text-slate-500 pt-2.5 border-t border-slate-100">
+          <div className="flex items-center gap-3">
+            {m.estimatedValueUsd ? (
+              <span className="font-medium text-slate-600">{formatUsd(m.estimatedValueUsd)}</span>
+            ) : null}
+            <span className="font-semibold text-slate-700">Due {formatDeadline(m.deadline)}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busyFb}
+              onClick={() => void submitFeedback("good")}
+              title="Good match"
+              aria-label="Mark as good match"
+              className={`px-2 py-1 rounded-md border text-xs font-medium transition-colors ${
+                m.feedback === "good"
+                  ? "bg-emerald-50 border-emerald-300 text-emerald-700"
+                  : "bg-white border-slate-200 text-slate-500 hover:text-emerald-700 hover:border-emerald-300"
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 10v11M15 5.9L14 10h5.8a2 2 0 011.9 2.6l-2.3 7A2 2 0 0117.500 21H4a2 2 0 01-2-2v-7a2 2 0 012-2h2.800a2 2 0 001.800-1.100L12 2a3.100 3.100 0 013 3.900z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              disabled={busyFb}
+              onClick={() => {
+                if (m.feedback === "bad") {
+                  void submitFeedback("bad");
+                } else {
+                  setShowRejectPicker((v) => !v);
+                }
+              }}
+              title="Not a fit"
+              aria-label="Mark as not a fit"
+              className={`px-2 py-1 rounded-md border text-xs font-medium transition-colors ${
+                m.feedback === "bad"
+                  ? "bg-red-50 border-red-300 text-red-700"
+                  : "bg-white border-slate-200 text-slate-500 hover:text-red-700 hover:border-red-300"
+              }`}
+            >
+              <svg className="w-3.5 h-3.5 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 10v11M15 5.9L14 10h5.8a2 2 0 011.9 2.6l-2.3 7A2 2 0 0117.500 21H4a2 2 0 01-2-2v-7a2 2 0 012-2h2.800a2 2 0 001.800-1.100L12 2a3.100 3.100 0 013 3.900z" />
+              </svg>
+            </button>
+            {hasActivePipelineStage ? (
+              <Link
+                href="/tracker"
+                title={`Tracked in pipeline (${m.pipelineStatus}) — manage on Tracker`}
+                className="px-2.5 py-1 rounded-md border bg-indigo-50 border-indigo-200 text-indigo-700 text-xs font-semibold capitalize hover:bg-indigo-100 transition-colors"
+              >
+                {(m.pipelineStatus ?? "").replace(/_/g, " ")}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={busySave}
+                onClick={() => void toggleSave()}
+                className={`px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors ${
+                  m.saved
+                    ? "bg-[#3C89C6] border-[#3C89C6] text-white"
+                    : "bg-white border-slate-200 text-slate-700 hover:border-[#3C89C6] hover:text-[#3C89C6]"
+                }`}
+              >
+                {m.saved ? "Saved" : "Save"}
+              </button>
+            )}
+            <Link
+              href={`/matches/${encodeURIComponent(m.rfpId)}`}
+              className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-[#3C89C6]/10 text-slate-700 hover:text-[#3C89C6] text-xs font-semibold transition-colors"
+            >
+              Review →
+            </Link>
+          </div>
         </div>
       </div>
-    </Link>
+    </div>
   );
 }
 
@@ -464,12 +725,14 @@ function ScoreBadges({
   score,
   winProbability,
   tier,
+  isSubScore = false,
 }: {
   score: number;
   winProbability: number;
   tier: MatchListItem["tier"];
+  isSubScore?: boolean;
 }) {
-  if (tier === "not_eligible") {
+  if (tier === "not_eligible" && !isSubScore) {
     return (
       <div className="text-right shrink-0">
         <div className="text-xs font-bold text-red-700">Not eligible</div>
@@ -477,14 +740,14 @@ function ScoreBadges({
       </div>
     );
   }
-  // Render both score and win_probability stacked, with win_prob shown
-  // only when meaningfully different (i.e. incumbent multiplier was applied).
   const gap = score - winProbability;
   return (
     <div className="text-right shrink-0">
       <div className="text-2xl font-extrabold text-slate-900 leading-none">{score}</div>
-      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mt-0.5">match</div>
-      {gap > 1 && (
+      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mt-0.5">
+        {isSubScore ? "sub score" : "match"}
+      </div>
+      {!isSubScore && gap > 1 && (
         <div className="mt-1.5">
           <div className="text-sm font-bold text-amber-700 leading-none">{winProbability}</div>
           <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 mt-0.5">win prob</div>

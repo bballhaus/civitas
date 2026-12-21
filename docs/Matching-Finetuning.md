@@ -45,12 +45,12 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 `match_impressions` and `match_outcomes` exist ([schema.ts](../front_end/src/db/schema.ts)), written by [match-learning-log.ts](../front_end/src/lib/match-learning-log.ts). [impression-tracker.ts](../front_end/src/lib/impression-tracker.ts) decides on the client what counts as shown. Where this differs from the original SQL below, the code wins:
 
 - **"Shown" means seen.** A card is logged once it has been at least half on screen for one second, not when the list is fetched. Once per RFP per page visit, unless its score changes.
-- **Surfaces are `matches` and `detail`.** Detail-page views have no position. They cover users arriving from the roundup email. The email itself isn't logged.
+- **Surfaces are `matches`, `matches_sub` and `detail`.** `matches_sub` is the list in subcontractor mode, which shows and ranks by `sub_score`; keep it out of prime weight training. Detail-page views have no position. They cover users arriving from the roundup email. The email itself isn't logged.
 - **Category scores are nullable.** null means the matcher treated the category as unknown and left it out of the average. Training must handle this explicitly, not as 0. `score_description` is gone because the matcher no longer has that category.
 - **Extra columns:** `soft_bonus` (added after the weighted average), `tier`, `sub_score` and `rfp_deadline`. When `gates_passed` is false, `score_total` is 0 and says nothing about the weights.
 - **Rows with a stale score are skipped.** If a rescore lands between display and logging, the row is dropped.
 - **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
-- **Attribution:** an outcome links to the latest `matches` impression of that RFP, else the latest `detail` one, else null.
+- **Attribution:** an outcome links to the latest list impression of that RFP, else the latest `detail` one, else null.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
 - **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
 

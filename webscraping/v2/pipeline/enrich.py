@@ -20,7 +20,7 @@ import time
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-import fitz  # PyMuPDF
+import pymupdf
 import requests
 
 from webscraping.v2.config import (
@@ -30,7 +30,10 @@ from webscraping.v2.config import (
     GROQ_MODEL,
     GROQ_SLEEP_SECONDS,
     LLM_PROVIDER,
+    MAX_PDF_BYTES,
     MAX_TEXT_CHARS,
+    OPENAI_API_KEY,
+    OPENAI_MODEL,
 )
 from webscraping.v2.models import AttachmentExtraction, RawScrapedEvent
 
@@ -144,10 +147,10 @@ Return ONLY the JSON object, no other text."""
 # ---------------------------------------------------------------------------
 
 def extract_text_from_pdf(filepath: str) -> str:
-    """Extract text from a PDF using PyMuPDF (fitz)."""
+    """Extract text from a PDF using PyMuPDF."""
     parts = []
     try:
-        doc = fitz.open(filepath)
+        doc = pymupdf.open(filepath)
         for page in doc:
             text = page.get_text()
             if text.strip():
@@ -189,12 +192,22 @@ def download_pdf(url: str, cookies: dict | None = None) -> str:
     try:
         resp = requests.get(url, cookies=cookies, stream=True, timeout=60)
         resp.raise_for_status()
+        total_bytes = 0
         for chunk in resp.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            total_bytes += len(chunk)
+            if total_bytes > MAX_PDF_BYTES:
+                raise RuntimeError(
+                    f"PDF exceeds size limit ({MAX_PDF_BYTES} bytes): {url}"
+                )
             tmp.write(chunk)
         tmp.close()
         return tmp.name
     except Exception as e:
-        os.unlink(tmp.name)
+        tmp.close()
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
         raise RuntimeError(f"PDF download failed ({url}): {e}") from e
 
 
@@ -250,7 +263,8 @@ def _get_anthropic_client():
                 "Set LLM_PROVIDER=groq to fall back."
             )
         import anthropic
-        _anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        api_key = os.environ.get("ANTHROPIC_API_KEY") or ANTHROPIC_API_KEY
+        _anthropic_client = anthropic.Anthropic(api_key=api_key)
     return _anthropic_client
 
 
@@ -271,7 +285,6 @@ def call_anthropic(text: str, max_retries: int = 4) -> dict[str, Any]:
             response = client.messages.create(
                 model=ANTHROPIC_MODEL,
                 max_tokens=2000,
-                temperature=0.0,
                 system=[
                     {
                         "type": "text",
@@ -319,14 +332,84 @@ def call_anthropic(text: str, max_retries: int = 4) -> dict[str, Any]:
     )
 
 
+def call_openai(text: str, max_retries: int = 4) -> dict[str, Any]:
+    """Send text to OpenAI for structured RFP extraction with retry."""
+    api_key = os.environ.get("OPENAI_API_KEY") or OPENAI_API_KEY
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY not set; cannot enrich via OpenAI.")
+    model = os.environ.get("OPENAI_MODEL") or OPENAI_MODEL
+
+    for attempt in range(max_retries):
+        try:
+            resp = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+                        {"role": "user", "content": text},
+                    ],
+                },
+                timeout=90,
+            )
+            if resp.status_code in (429, 502, 503, 504):
+                wait = min(2 ** attempt * 5, 60)
+                logger.warning(
+                    f"OpenAI transient HTTP {resp.status_code}, waiting {wait}s "
+                    f"(attempt {attempt + 1}/{max_retries})"
+                )
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            raw = resp.json()["choices"][0]["message"]["content"].strip()
+            return _parse_llm_json(raw)
+        except requests.RequestException as e:
+            if attempt + 1 >= max_retries:
+                raise
+            wait = min(2 ** attempt * 5, 60)
+            logger.warning(f"OpenAI request error, retrying in {wait}s: {e}")
+            time.sleep(wait)
+    raise RuntimeError(f"Max retries ({max_retries}) exceeded for OpenAI API")
+
+
+def _resolve_llm_provider() -> str:
+    """Choose the active LLM provider, falling back when the preferred key is unset."""
+    preferred = (os.environ.get("LLM_PROVIDER") or LLM_PROVIDER).strip().lower()
+    keys = {
+        "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY") or ANTHROPIC_API_KEY),
+        "openai": bool(os.environ.get("OPENAI_API_KEY") or OPENAI_API_KEY),
+        "groq": bool(os.environ.get("GROQ_API_KEY") or GROQ_API_KEY),
+    }
+    if preferred in keys and keys[preferred]:
+        return preferred
+    for fallback in ("anthropic", "openai", "groq"):
+        if keys[fallback]:
+            if fallback != preferred:
+                logger.info(
+                    "LLM_PROVIDER=%s has no key configured; falling back to %s",
+                    preferred, fallback,
+                )
+            return fallback
+    return preferred
+
+
 def call_llm(text: str) -> dict[str, Any]:
     """Provider-agnostic structured extraction call.
 
-    Dispatches based on LLM_PROVIDER config. Returns the raw JSON dict
-    matching EXTRACTION_SCHEMA.
+    Dispatches based on LLM_PROVIDER config with key-aware fallback across
+    anthropic → openai → groq. Returns the raw JSON dict matching EXTRACTION_SCHEMA.
     """
-    if LLM_PROVIDER == "groq":
+    provider = _resolve_llm_provider()
+    if provider == "groq":
         return call_groq(text)
+    if provider == "openai":
+        return call_openai(text)
     return call_anthropic(text)
 
 
@@ -390,10 +473,6 @@ def merge_extractions(extractions: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge multiple per-PDF extractions (union lists, first non-null scalars)."""
     if not extractions:
         return {}
-    if len(extractions) == 1:
-        merged = dict(extractions[0])
-        merged["key_dates"] = _merge_key_dates([merged])
-        return merged
 
     merged: dict[str, Any] = {}
     for field in LIST_FIELDS:
@@ -414,6 +493,9 @@ def merge_extractions(extractions: list[dict[str, Any]]) -> dict[str, Any]:
             if val is not None and val != "Unknown" and val != "":
                 merged[field] = val
                 break
+    # The model has no "missing" value for this one: a null would fail
+    # validation and discard everything else extracted for the event.
+    merged["key_requirements_summary"] = merged["key_requirements_summary"] or "Unknown"
 
     merged["key_dates"] = _merge_key_dates(extractions)
     return merged
@@ -423,16 +505,51 @@ def merge_extractions(extractions: list[dict[str, Any]]) -> dict[str, Any]:
 # Main enrichment function
 # ---------------------------------------------------------------------------
 
+MIN_DESCRIPTION_CHARS_FOR_ENRICH = 120
+
+
+def build_description_enrichment_text(event: RawScrapedEvent) -> Optional[str]:
+    """Build a structured text block for description-only enrichment when no PDFs exist.
+
+    Returns None when the event lacks enough descriptive text to warrant an LLM call.
+    """
+    desc = (event.description or "").strip()
+    if len(desc) < MIN_DESCRIPTION_CHARS_FOR_ENRICH:
+        return None
+    parts = [
+        f"Title: {event.title}",
+        f"Issuing Agency: {event.issuing_agency}",
+    ]
+    if event.procurement_type:
+        parts.append(f"Procurement Type: {event.procurement_type}")
+    if event.due_date:
+        parts.append(f"Due Date: {event.due_date}")
+    categories = event.raw_metadata.get("categories") if isinstance(event.raw_metadata, dict) else None
+    if categories:
+        if isinstance(categories, list):
+            parts.append("Portal Categories: " + ", ".join(str(c) for c in categories[:25]))
+        elif isinstance(categories, str):
+            parts.append(f"Portal Categories: {categories}")
+    parts.append(f"\nSolicitation Description:\n{desc}")
+    text = "\n".join(parts)
+    if len(text) > MAX_TEXT_CHARS:
+        text = text[:MAX_TEXT_CHARS] + "\n\n[... description truncated ...]"
+    return text
+
+
 def enrich_event(
     event: RawScrapedEvent,
     cookies: dict | None = None,
 ) -> Optional[AttachmentExtraction]:
     """
-    LLM-process attachments for an event.
+    LLM-process attachments (or rich solicitation description) for an event.
 
     If the scraper already downloaded and extracted text (stored in
     raw_metadata["attachment_texts"]), use that directly. Otherwise,
     fall back to downloading PDFs via requests (works for public URLs only).
+    When no PDFs are available (e.g. PlanetBids gated docs or description-only
+    solicitations), fall back to enriching from the solicitation description
+    if it has >= MIN_DESCRIPTION_CHARS_FOR_ENRICH characters.
 
     Returns AttachmentExtraction or None if no text could be extracted.
     """
@@ -443,7 +560,37 @@ def enrich_event(
     has_pre_extracted = any(text for text in pre_extracted.values() if text)
 
     if not has_pre_extracted and not event.attachment_urls:
-        return None
+        desc_text = build_description_enrichment_text(event)
+        if not desc_text:
+            return None
+        try:
+            result = call_llm(desc_text)
+        except Exception as e:
+            logger.warning(f"Failed description LLM enrichment for {event.source_event_id}: {e}")
+            return None
+        merged = merge_extractions([result])
+        rollup = desc_text[:5000] + "\n\n[... truncated ...]" if len(desc_text) > 5000 else desc_text
+        return AttachmentExtraction(
+            naics_codes=merged.get("naics_codes", []),
+            certifications_required=merged.get("certifications_required", []),
+            licenses_required=merged.get("licenses_required", []),
+            incumbent_vendor=merged.get("incumbent_vendor"),
+            incumbent_contract_end=merged.get("incumbent_contract_end"),
+            clearances_required=merged.get("clearances_required", []),
+            set_aside_types=merged.get("set_aside_types", []),
+            capabilities_required=merged.get("capabilities_required", []),
+            contract_value_estimate=merged.get("contract_value_estimate"),
+            contract_duration=merged.get("contract_duration"),
+            location_details=merged.get("location_details", []),
+            onsite_required=merged.get("onsite_required"),
+            key_requirements_summary=merged.get("key_requirements_summary", "Unknown"),
+            deliverables=merged.get("deliverables", []),
+            evaluation_criteria=merged.get("evaluation_criteria", []),
+            key_dates=merged.get("key_dates") or {},
+            attachment_text_rollup=rollup,
+            pdfs_processed=[],
+            total_pdfs_available=0,
+        )
 
     event_id = make_event_id(event.source_id, event.source_event_id)
     # Eager-stash sink for the public-URL fallback path. setdefault →
@@ -478,6 +625,7 @@ def enrich_event(
 
     extractions = []
     all_text_parts = []
+    processed_filenames: list[str] = []
 
     for item in attachments:
         if has_pre_extracted:
@@ -492,7 +640,8 @@ def enrich_event(
 
                 result = call_llm(text)
                 extractions.append(result)
-                if LLM_PROVIDER == "groq":
+                processed_filenames.append(filename)
+                if _resolve_llm_provider() == "groq":
                     time.sleep(GROQ_SLEEP_SECONDS)
             except Exception as e:
                 logger.warning(f"Failed LLM processing {filename}: {e}")
@@ -525,7 +674,8 @@ def enrich_event(
 
                 result = call_llm(text)
                 extractions.append(result)
-                if LLM_PROVIDER == "groq":
+                processed_filenames.append(filename)
+                if _resolve_llm_provider() == "groq":
                     time.sleep(GROQ_SLEEP_SECONDS)
 
             except Exception as e:
@@ -561,6 +711,6 @@ def enrich_event(
         evaluation_criteria=merged.get("evaluation_criteria", []),
         key_dates=merged.get("key_dates") or {},
         attachment_text_rollup=rollup,
-        pdfs_processed=[f for _, f, _ in attachments],
+        pdfs_processed=processed_filenames,
         total_pdfs_available=len(event.attachment_urls),
     )

@@ -486,7 +486,8 @@ def _handle_single_site(site_id, event, context):
         time.sleep(delay_before_start)
 
     batch_offset = event.get("batch_offset", 0)
-    batch_size = event.get("batch_size", 40)
+    default_batch_size = 100 if site_id.startswith("sam_gov") else 40
+    batch_size = event.get("batch_size", default_batch_size)
     skip_enrich = event.get("skip_enrich", False)
     # `expected_total` propagates through chained invocations once the
     # first batch learns the total event count. Used to bound the chain:
@@ -514,6 +515,8 @@ def _handle_single_site(site_id, event, context):
             expected_total = 600
         elif site_id == "caleprocure":
             expected_total = 2000
+        elif site_id.startswith("sam_gov"):
+            expected_total = 1000
         else:
             expected_total = 300
 

@@ -8,12 +8,14 @@
 // knows whether they're reading full extracted requirements or just a title.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { buildAttachmentLinks } from "@/lib/attachment-links";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { AppHeader } from "@/components/AppHeader";
 import { MeshBackground } from "@/components/MeshBackground";
 import { MarkdownContent } from "@/components/MarkdownContent";
 import { portalLabel } from "@/lib/rfp-portal";
+import { BidStudio } from "./BidStudio";
 import {
   getCurrentUser,
   updateUserRfpStatus,
@@ -159,13 +161,16 @@ export default function RfpDetailPage() {
   const [capabilitiesAnalysis, setCapabilitiesAnalysis] = useState<string | null>(null);
   const [capabilitiesAnalysisLoading, setCapabilitiesAnalysisLoading] = useState(false);
   const [capabilitiesAnalysisError, setCapabilitiesAnalysisError] = useState(false);
-  const [matchSummaryOpen, setMatchSummaryOpen] = useState(false);
+  const [matchSummaryOpen, setMatchSummaryOpen] = useState(true);
   const [aboutRfpOpen, setAboutRfpOpen] = useState(false);
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
 
   // Save state (server-persisted via match_state). Hydrated from
   // /api/auth/me's saved_rfp_ids snapshot.
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  // Stage past "saved". Shown read-only here so the save toggle can't knock a
+  // bid that's already underway back to "saved".
+  const [pipelineStage, setPipelineStage] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
 
   // Good / bad match feedback (server-persisted via /api/user/rfp-status).
@@ -182,9 +187,19 @@ export default function RfpDetailPage() {
     getCurrentUser(true)
       .then((full) => {
         if (full?.saved_rfp_ids) setSavedIds(new Set(full.saved_rfp_ids));
+        if (full && rfpId) {
+          const stages: [string, string[] | undefined][] = [
+            ["In progress", full.in_progress_rfp_ids],
+            ["Bid submitted", full.bid_submitted_rfp_ids],
+            ["Won", full.won_rfp_ids],
+            ["Lost", full.lost_rfp_ids],
+            ["No bid", full.no_bid_rfp_ids],
+          ];
+          setPipelineStage(stages.find(([, ids]) => ids?.includes(rfpId))?.[0] ?? null);
+        }
       })
       .catch(() => {});
-  }, []);
+  }, [rfpId]);
 
   // Hydrate company profile. Prefer the server (the same /api/profile/ that
   // powers the % complete gauge); fall back to localStorage if the user is
@@ -690,6 +705,14 @@ export default function RfpDetailPage() {
               transitions beyond "saved" (in_progress, bid_submitted, won,
               lost, no_bid) happen on /tracker, not here. */}
           <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            {pipelineStage ? (
+              <Link
+                href="/tracker"
+                className="text-sm font-semibold px-3 py-2 rounded-lg text-[#2d6fa0] bg-blue-50 hover:bg-blue-100 transition-colors"
+              >
+                {`${pipelineStage} · open tracker →`}
+              </Link>
+            ) : (
             <button
               type="button"
               onClick={() => void handleToggleSave()}
@@ -716,6 +739,7 @@ export default function RfpDetailPage() {
               </svg>
               {rfpId && savedIds.has(rfpId) ? "Saved · in tracker" : "Save to tracker"}
             </button>
+            )}
             {rfpId && savedIds.has(rfpId) && (
               <Link
                 href="/tracker"
@@ -1164,38 +1188,29 @@ export default function RfpDetailPage() {
           )}
         </section>
 
-        {/* Attachments — prefer S3-mirrored PDFs (served via /api/attachments/);
-            fall back to original source URLs only when no mirror exists. */}
+        {/* Bid Studio: Bid/No-Bid POE, Style-Matched Proposal Draft, Form Auto-Fill */}
+        <BidStudio
+          rfpId={data.rfp.id}
+          rfpTitle={data.rfp.title}
+          rfpAgency={data.rfp.agency}
+          profile={profile as Record<string, unknown> | null}
+        />
+
+        {/* Attachments — S3-mirrored PDFs (served via /api/attachments/) first,
+            then source files, via the portal page when their link has expired. */}
         {(() => {
-          const mirrors = data.rfp.mirroredAttachments ?? [];
-          const fallback = (data.rfp.attachmentUrls ?? []).filter(
-            (url) => url && !url.startsWith("planetbids://"),
-          );
-          type Link = { href: string; label: string; key: string };
-          const links: Link[] = [
-            ...mirrors.map((m, i) => ({
-              href: `/api/attachments/${m.s3Key}`,
-              label: m.filename || `Attachment ${i + 1}`,
-              key: `mirror-${m.s3Key}`,
-            })),
-            ...(mirrors.length === 0
-              ? fallback.map((url, i) => {
-                  let label = `Attachment ${i + 1}`;
-                  try {
-                    const u = new URL(url);
-                    const last = u.pathname.split("/").filter(Boolean).pop();
-                    if (last) label = decodeURIComponent(last);
-                  } catch {}
-                  return { href: url, label, key: `src-${url}-${i}` };
-                })
-              : []),
-          ];
+          const links = buildAttachmentLinks(data.rfp);
           if (links.length === 0) return null;
           return (
             <section className="mt-6 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-6">
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">
                 Attachments ({links.length})
               </h2>
+              {links.some((l) => l.viaPortal) && (
+                <p className="text-xs text-slate-500 mb-3">
+                  Open these from the RFP&apos;s page on {portalLabel(data.rfp.sourceId)}.
+                </p>
+              )}
               <ul className="space-y-2">
                 {links.map((link, idx) => (
                   <li key={link.key}>
@@ -1300,21 +1315,41 @@ function DataQualityBanner({ dq }: { dq: DetailResponse["dataQuality"] }) {
   };
   return (
     <div className={`text-xs px-3 py-2 rounded-lg border ${tones[dq.coverage]}`}>
-      <span className="font-semibold">Data quality: {dq.coverage.replace(/_/g, " ")}</span>
+      <span className="font-semibold">Data quality: {dq.coverage === "thin" ? "limited" : dq.coverage.replace(/_/g, " ")}</span>
       <span className="opacity-80"> · {messages[dq.coverage]}</span>
-      <span className="opacity-60"> · source: {dq.sourceId}</span>
     </div>
   );
 }
 
 function CategoryRow({ b }: { b: CategoryBreakdown }) {
   const style = STATUS_STYLES[b.status];
+  const pct = b.score != null ? Math.round(b.score * 100) : null;
+  const barColor =
+    b.status === "strong"
+      ? "bg-emerald-500"
+      : b.status === "partial"
+        ? "bg-blue-500"
+        : b.status === "weak"
+          ? "bg-amber-500"
+          : b.status === "missing"
+            ? "bg-red-400"
+            : "bg-slate-300";
   return (
     <div className="bg-white/80 backdrop-blur-sm rounded-xl border border-white/60 shadow-sm shadow-slate-200/50 p-4">
       <div className="flex items-start gap-3">
-        <div className="flex items-center gap-2 min-w-[160px] shrink-0">
-          <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-          <span className="font-semibold text-slate-900 text-sm">{b.category}</span>
+        <div className="flex flex-col gap-1.5 min-w-[160px] shrink-0">
+          <div className="flex items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+            <span className="font-semibold text-slate-900 text-sm">{b.category}</span>
+          </div>
+          {pct !== null && (
+            <div className="w-36 h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                style={{ width: `${Math.max(4, pct)}%` }}
+              />
+            </div>
+          )}
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
@@ -1324,9 +1359,9 @@ function CategoryRow({ b }: { b: CategoryBreakdown }) {
             <span className="text-xs text-slate-400">
               weight {(b.weight * 100).toFixed(0)}%
             </span>
-            {b.score != null && (
+            {pct !== null && (
               <span className="text-xs text-slate-500 font-mono">
-                score {(b.score * 100).toFixed(0)}/100
+                {pct}/100
               </span>
             )}
           </div>

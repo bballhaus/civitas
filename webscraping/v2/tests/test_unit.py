@@ -679,6 +679,49 @@ class TestOpenGovApiClient:
         )
         return OpenGovScraper(cfg, **kwargs)
 
+    def _stub_listing(self, scraper, total, open_count=None):
+        """Serve `total` rows, open ones first, from a fake paginated endpoint."""
+        open_count = total if open_count is None else open_count
+        calls = []
+
+        class Resp:
+            def __init__(self, data):
+                self._data = data
+
+            def json(self):
+                return self._data
+
+        def fake_request(method, url, json=None, **_):
+            calls.append(json)
+            start = (json["page"] - 1) * json["limit"]
+            ids = range(total)[start:start + json["limit"]]
+            return Resp({"count": total, "rows": [
+                {"id": i, "status": "open" if i < open_count else "closed"} for i in ids
+            ]})
+
+        scraper._request_with_retry = fake_request
+        return calls
+
+    def test_full_scrape_lists_every_page(self):
+        # Regression: batch_size=None fell back to 12, so a "full" run saw only
+        # the first page and the runner then closed every other listing.
+        s = self._scraper()
+        calls = self._stub_listing(s, total=119)
+        assert [r["id"] for r in s._list_projects()] == list(range(119))
+        assert [c["page"] for c in calls] == [1, 2, 3]
+
+    def test_full_scrape_stops_after_open_rows(self):
+        s = self._scraper()
+        calls = self._stub_listing(s, total=1424, open_count=60)
+        assert len(s._list_projects()) == 60
+        assert [c["page"] for c in calls] == [1, 2, 3]
+
+    def test_batched_scrape_lists_one_page(self):
+        s = self._scraper(batch_offset=12, batch_size=12)
+        calls = self._stub_listing(s, total=119)
+        assert [r["id"] for r in s._list_projects()] == list(range(12, 24))
+        assert len(calls) == 1
+
     def test_extract_procurement_type(self):
         from webscraping.v2.scrapers.opengov import _extract_procurement_type
         assert _extract_procurement_type("2026-RFP-0123") == "RFP"
@@ -1996,5 +2039,746 @@ class TestReenrichSkip:
         assert out == {}
 
 
+class TestScraperOverhaulRegressions:
+    """Regression tests for the webscraping/v2 overhaul fixes."""
+
+    def test_pdfs_processed_stores_filenames_not_full_text(self):
+        import unittest.mock as mock
+        from webscraping.v2.pipeline import enrich
+
+        long_text = "Detailed RFP scope of work. " * 200
+        raw = RawScrapedEvent(
+            source_id="caleprocure",
+            source_event_id="ev-bloat-1",
+            source_url="https://caleprocure.ca.gov/ev-bloat-1",
+            title="Janitorial Services",
+            description="Short desc",
+            issuing_agency="DGS",
+            attachment_urls=["https://caleprocure.ca.gov/Scope_Of_Work.pdf"],
+            raw_metadata={"attachment_texts": {"Scope_Of_Work.pdf": long_text}},
+        )
+        fake_llm = {
+            "naics_codes": ["561720"],
+            "key_requirements_summary": "Janitorial services required.",
+        }
+        with mock.patch.object(enrich, "call_llm", return_value=fake_llm), \
+             mock.patch.object(enrich, "_resolve_llm_provider", return_value="anthropic"):
+            ext = enrich.enrich_event(raw)
+
+        assert ext is not None
+        assert ext.pdfs_processed == ["Scope_Of_Work.pdf"]
+        assert all(len(p) < 200 for p in ext.pdfs_processed)
+
+    def test_description_only_enrichment_for_pdfless_events(self):
+        import unittest.mock as mock
+        from webscraping.v2.pipeline import enrich
+
+        rich_desc = (
+            "The City of San Diego invites proposals from licensed Class A general "
+            "engineering contractors for water main replacement, trenching, paving, "
+            "and traffic control across downtown corridors. Estimated budget $1.5 million."
+        )
+        raw = RawScrapedEvent(
+            source_id="planetbids_san_diego",
+            source_event_id="PB-999",
+            source_url="https://pbsystem.planetbids.com/portal/17950/bo/bo-detail/999",
+            title="Water Main Replacement",
+            description=rich_desc,
+            issuing_agency="City of San Diego",
+            attachment_urls=[],
+            raw_metadata={"categories": ["237110 - Water and Sewer Line Construction"]},
+        )
+        fake_llm = {
+            "naics_codes": ["237110"],
+            "licenses_required": ["CSLB Class A"],
+            "key_requirements_summary": "Water main replacement requiring Class A license.",
+        }
+        with mock.patch.object(enrich, "call_llm", return_value=fake_llm) as llm_mock:
+            ext = enrich.enrich_event(raw)
+
+        assert llm_mock.call_count == 1
+        assert ext is not None
+        assert ext.naics_codes == ["237110"]
+        assert ext.licenses_required == ["CSLB Class A"]
+        assert ext.pdfs_processed == []
+        assert ext.total_pdfs_available == 0
+
+    def test_short_description_without_pdfs_skips_enrichment(self):
+        from webscraping.v2.pipeline import enrich
+
+        raw = RawScrapedEvent(
+            source_id="bidsync_all_ca",
+            source_event_id="BS-1",
+            source_url="https://bidsync.example/1",
+            title="Road Repair",
+            description="Too short",
+            issuing_agency="City of Fresno",
+            attachment_urls=[],
+        )
+        assert enrich.build_description_enrichment_text(raw) is None
+        assert enrich.enrich_event(raw) is None
+
+    def test_resolve_llm_provider_falls_back_to_available_key(self):
+        import unittest.mock as mock
+        from webscraping.v2.pipeline import enrich
+
+        with mock.patch.object(enrich, "LLM_PROVIDER", "anthropic"), \
+             mock.patch.object(enrich, "ANTHROPIC_API_KEY", ""), \
+             mock.patch.object(enrich, "OPENAI_API_KEY", "sk-test"), \
+             mock.patch.object(enrich, "GROQ_API_KEY", ""):
+            assert enrich._resolve_llm_provider() == "openai"
+
+        with mock.patch.object(enrich, "LLM_PROVIDER", "anthropic"), \
+             mock.patch.object(enrich, "ANTHROPIC_API_KEY", ""), \
+             mock.patch.object(enrich, "OPENAI_API_KEY", ""), \
+             mock.patch.object(enrich, "GROQ_API_KEY", "gsk-test"):
+            assert enrich._resolve_llm_provider() == "groq"
+
+    def test_download_pdf_enforces_size_limit(self):
+        import unittest.mock as mock
+        from webscraping.v2.pipeline import enrich
+
+        class _FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size=65536):
+                yield b"x" * 600
+                yield b"y" * 600
+
+        with mock.patch.object(enrich, "_is_safe_url", return_value=True), \
+             mock.patch.object(enrich, "MAX_PDF_BYTES", 1000), \
+             mock.patch("requests.get", return_value=_FakeResp()):
+            with pytest.raises(RuntimeError, match="exceeds size limit"):
+                enrich.download_pdf("https://example.gov/huge.pdf")
+
+    def test_mirror_pdf_skips_s3_when_env_flag_set(self, monkeypatch):
+        import unittest.mock as mock
+        from webscraping.v2.pipeline import attachments_mirror
+
+        monkeypatch.setenv("CIVITAS_SKIP_S3_MIRROR", "1")
+        with mock.patch.object(attachments_mirror, "get_s3_client") as s3_mock:
+            res = attachments_mirror.mirror_pdf("ev-1", "spec.pdf", b"%PDF-1.4 content")
+        assert res is None
+        assert s3_mock.call_count == 0
+
+    def test_sanitize_event_rollup_strips_bloated_entries(self):
+        from webscraping.v2.orchestrator.runner import sanitize_event_rollup
+
+        ev = EnrichedEvent(
+            id="caleprocure-1",
+            source_id="caleprocure",
+            source_event_id="1",
+            source_url="https://example.gov/1",
+            title="Test",
+            attachment_rollup={
+                "pdfsProcessed": [
+                    "Valid_Spec.pdf",
+                    "HUGE RAW TEXT\n" + ("A" * 5000),
+                    "Another_Doc.pdf",
+                ],
+                "totalPdfsAvailable": 2,
+            },
+        )
+        cleaned = sanitize_event_rollup(ev)
+        assert cleaned.attachment_rollup["pdfsProcessed"] == [
+            "Valid_Spec.pdf",
+            "Another_Doc.pdf",
+        ]
+
+    def test_merge_events_preserves_mirrored_attachments(self):
+        from webscraping.v2.orchestrator.runner import merge_events
+
+        prior = EnrichedEvent(
+            id="opengov_pasadena-1",
+            source_id="opengov_pasadena",
+            source_event_id="1",
+            source_url="https://example.gov/1",
+            title="Old",
+            mirrored_attachments=[
+                {"filename": "rfp.pdf", "s3_key": "scrapes/v2/attachments/opengov_pasadena-1/rfp.pdf"}
+            ],
+        )
+        fresh = EnrichedEvent(
+            id="opengov_pasadena-1",
+            source_id="opengov_pasadena",
+            source_event_id="1",
+            source_url="https://example.gov/1",
+            title="Updated",
+            mirrored_attachments=[],
+        )
+        merged = merge_events({"opengov_pasadena-1": prior}, [fresh])
+        assert len(merged) == 1
+        assert len(merged[0].mirrored_attachments) == 1
+        assert merged[0].mirrored_attachments[0].filename == "rfp.pdf"
+
+    def test_extract_location_agency_and_expanded_cities(self):
+        assert extract_location("HVAC Upgrade", "Replace rooftop units", "City of Palo Alto") == "Palo Alto, CA"
+        assert extract_location("Bridge Rehab", "Structural work", "County of Orange") == "Orange County, CA"
+        assert extract_location("Solar Microgrid", "Install panels in Sunnyvale facilities", "Cal eProcure") == "Sunnyvale, CA"
+        assert extract_location("Streetlights", "LED retrofit in Pasadena", "Municipal") == "Pasadena, CA"
+
+    def test_extract_estimated_value_handles_millions_and_skips_fees(self):
+        assert extract_estimated_value("Plan set fee is $25. Estimated project cost is $1.5 million.") == "$1.5 million"
+        assert extract_estimated_value("Budget range: $250,000 - $500,000") == "$250,000 - $500,000"
+        assert extract_estimated_value("Estimated budget is $1\u20132 million.") == "$1\u20132 million"
+        assert extract_estimated_value("Range $1 - $2M for Phase 1.") == "$1 - $2M"
+        assert extract_estimated_value("Plan fees $50\u2013$1K. Estimated budget $2.5M.") == "$2.5M"
+        assert extract_estimated_value("Cost is $2,500 \u2013 , including labor.") == "$2,500"
+        assert extract_estimated_value("Non-refundable deposit of $50 required.") == "TBD"
+
+    def test_opengov_retry_recovers_from_transient_503(self):
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.opengov import OpenGovScraper, _strip_html
+
+        cfg = SiteConfig(
+            site_id="opengov_pasadena",
+            name="City of Pasadena",
+            url="https://procurement.opengov.com/portal/pasadena",
+            scraper_type=ScraperType.STRUCTURED,
+            config={"slug": "pasadena"},
+        )
+        scraper = OpenGovScraper(cfg)
+
+        class _Resp:
+            def __init__(self, status_code, payload=None):
+                self.status_code = status_code
+                self._payload = payload or {}
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._payload
+
+        responses = [_Resp(503), _Resp(200, {"id": 42, "title": "Recovered"})]
+        with mock.patch("requests.get", side_effect=responses) as req_mock, \
+             mock.patch("time.sleep"):
+            detail = scraper._fetch_detail(42)
+
+        assert req_mock.call_count == 2
+        assert detail["title"] == "Recovered"
+        assert _strip_html("<p>City&#8217;s RFP &mdash; Phase&nbsp;1</p>") == "City\u2019s RFP \u2014 Phase 1"
+
+    def test_pdfless_bid_reenriches_when_description_changes(self):
+        import unittest.mock as mock
+        from webscraping.v2.orchestrator import runner
+
+        old_desc = (
+            "The City of San Diego seeks bids for park landscaping and irrigation "
+            "maintenance across municipal parks with annual mowing and tree trimming."
+        )
+        new_desc = (
+            "REVISED SCOPE: The City of San Diego now requires CSLB C-27 landscaping "
+            "license plus DIR registration and prevailing wage compliance for all park work."
+        )
+        raw = RawScrapedEvent(
+            source_id="planetbids_san_diego",
+            source_event_id="PB-rev-1",
+            source_url="https://pbsystem.planetbids.com/portal/17950/bo/bo-detail/rev-1",
+            title="Park Maintenance",
+            description=new_desc,
+            issuing_agency="City of San Diego",
+            attachment_urls=[],
+        )
+        prior = EnrichedEvent(
+            id=make_event_id("planetbids_san_diego", "PB-rev-1"),
+            source_id="planetbids_san_diego",
+            source_event_id="PB-rev-1",
+            source_url=raw.source_url,
+            title="Park Maintenance",
+            description=old_desc,
+            attachment_urls=[],
+            key_requirements_summary="Old landscaping summary.",
+            naics_codes=["561730"],
+        )
+        fresh_ext = AttachmentExtraction(
+            naics_codes=["561730"],
+            licenses_required=["CSLB C-27"],
+            key_requirements_summary="Revised summary requiring C-27.",
+        )
+        with mock.patch.object(runner, "load_existing_manifest", return_value={prior.id: prior}), \
+             mock.patch.object(runner, "enrich_event", return_value=fresh_ext) as enrich_mock:
+            out = runner._enrich_or_carry_forward([raw], "planetbids_san_diego", object())
+
+        assert enrich_mock.call_count == 1
+        assert out[raw.source_event_id]["licenses_required"] == ["CSLB C-27"]
+
+    def test_removing_last_pdf_triggers_reenrich_even_with_same_description(self):
+        import unittest.mock as mock
+        from webscraping.v2.orchestrator import runner
+
+        same_desc = (
+            "The City of San Diego seeks bids for park landscaping and irrigation "
+            "maintenance across municipal parks with annual mowing and tree trimming."
+        )
+        raw = RawScrapedEvent(
+            source_id="planetbids_san_diego",
+            source_event_id="PB-rm-pdf",
+            source_url="https://pbsystem.planetbids.com/portal/17950/bo/bo-detail/rm-pdf",
+            title="Park Maintenance",
+            description=same_desc,
+            issuing_agency="City of San Diego",
+            attachment_urls=[],
+        )
+        prior = EnrichedEvent(
+            id=make_event_id("planetbids_san_diego", "PB-rm-pdf"),
+            source_id="planetbids_san_diego",
+            source_event_id="PB-rm-pdf",
+            source_url=raw.source_url,
+            title="Park Maintenance",
+            description=same_desc,
+            attachment_urls=["https://example.gov/removed.pdf"],
+            key_requirements_summary="Old PDF-derived summary.",
+            naics_codes=["561730"],
+        )
+        fresh_ext = AttachmentExtraction(
+            naics_codes=["561730"],
+            key_requirements_summary="Description-derived summary.",
+        )
+        with mock.patch.object(runner, "load_existing_manifest", return_value={prior.id: prior}), \
+             mock.patch.object(runner, "enrich_event", return_value=fresh_ext) as enrich_mock:
+            out = runner._enrich_or_carry_forward([raw], "planetbids_san_diego", object())
+
+        assert enrich_mock.call_count == 1
+        assert out[raw.source_event_id]["key_requirements_summary"] == "Description-derived summary."
+
+    def test_run_site_enforces_batch_limit_for_non_paginated_scrapers(self):
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.orchestrator import runner
+
+        fake_events = [
+            RawScrapedEvent(
+                source_id="bidsync_all_ca",
+                source_event_id=f"bs-{i}",
+                source_url=f"https://bidsync.example/{i}",
+                title=f"Bid {i}",
+                description="Short",
+                issuing_agency="City of Fresno",
+            )
+            for i in range(10)
+        ]
+
+        class _FakeScraper:
+            async def run(self):
+                return list(fake_events)
+
+        with mock.patch.object(runner, "get_scraper", return_value=_FakeScraper()):
+            out = asyncio.run(
+                runner.run_site(
+                    "bidsync_all_ca",
+                    skip_enrich=True,
+                    skip_upload=True,
+                    batch_offset=2,
+                    batch_size=3,
+                )
+            )
+        assert [e.source_event_id for e in out] == ["bs-2", "bs-3", "bs-4"]
+
+    def test_opengov_oversized_pdf_retains_source_url(self):
+        import unittest.mock as mock
+        from webscraping.v2.scrapers import opengov as og
+
+        cfg = SiteConfig(
+            site_id="opengov_pasadena",
+            name="City of Pasadena",
+            url="https://procurement.opengov.com/portal/pasadena",
+            scraper_type=ScraperType.STRUCTURED,
+            config={"slug": "pasadena"},
+        )
+        scraper = og.OpenGovScraper(cfg)
+        ev = RawScrapedEvent(
+            source_id="opengov_pasadena",
+            source_event_id="OG-big",
+            source_url="https://procurement.opengov.com/portal/pasadena/projects/1",
+            title="Large Plan Set",
+            description="Plan set",
+            issuing_agency="City of Pasadena",
+        )
+        big_url = "https://cdn.example.gov/plans.pdf"
+        detail = {
+            "attachments": [{"url": big_url, "filename": "plans.pdf"}],
+        }
+
+        class _BigResp:
+            ok = True
+
+            def iter_content(self, chunk_size=65536):
+                yield b"a" * 600
+                yield b"b" * 600
+
+        with mock.patch.object(og, "MAX_PDF_BYTES", 1000), \
+             mock.patch("webscraping.v2.pipeline.enrich._is_safe_url", return_value=True), \
+             mock.patch("requests.get", return_value=_BigResp()):
+            scraper._download_attachments(ev, detail)
+
+        assert big_url in ev.attachment_urls
+        assert "plans.pdf" not in (ev.raw_metadata.get("attachment_texts") or {})
+
+
+class TestBonfireScraper:
+    """Unit tests for the multi-tenant Bonfire Procurement JSON API scraper."""
+
+    def test_bonfire_registered_in_site_registry_and_factory(self):
+        from webscraping.v2.orchestrator.runner import SITE_REGISTRY, get_scraper
+        from webscraping.v2.scrapers.bonfire import BONFIRE_AGENCIES, BonfireScraper
+
+        assert len(BONFIRE_AGENCIES) >= 16
+        for sid in ("bonfire_lawa", "bonfire_emwd", "bonfire_mtc", "bonfire_egusd"):
+            assert sid in SITE_REGISTRY
+            scraper = get_scraper(SITE_REGISTRY[sid])
+            assert isinstance(scraper, BonfireScraper)
+
+    def test_bonfire_build_event_and_department_resolution(self):
+        from webscraping.v2.scrapers.bonfire import BonfireScraper
+
+        cfg = SiteConfig(
+            site_id="bonfire_lawa",
+            name="Los Angeles World Airports (LAWA)",
+            url="https://lawa.bonfirehub.com/portal/?tab=openOpportunities",
+            scraper_type=ScraperType.API,
+            config={
+                "subdomain": "lawa",
+                "name": "Los Angeles World Airports (LAWA)",
+                "location": "Los Angeles, CA",
+            },
+        )
+        scraper = BonfireScraper(cfg)
+        project = {
+            "ProjectID": "255508",
+            "ReferenceID": "0540-2026-09-RFP-233261",
+            "ProjectName": "LAWA Terminal HVAC Modernization",
+            "DateClose": "2026-12-31 22:00:00",
+            "DepartmentID": "7762",
+        }
+        ev = scraper._build_event(project, {"7762": "Operations & Maintenance"})
+        assert ev is not None
+        assert ev.source_event_id == "0540-2026-09-RFP-233261"
+        assert ev.source_url == "https://lawa.bonfirehub.com/opportunities/255508"
+        assert ev.due_date == "2026-12-31T22:00:00Z"
+        assert ev.procurement_type == "RFP"
+        assert "Operations & Maintenance" in ev.description
+        assert "Los Angeles, CA" in ev.description
+        assert ev.raw_metadata["department"] == "Operations & Maintenance"
+
+    def test_bonfire_scrape_pagination_and_retry(self):
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.bonfire import BonfireScraper
+
+        cfg = SiteConfig(
+            site_id="bonfire_emwd",
+            name="Eastern Municipal Water District",
+            url="https://emwd.bonfirehub.com/portal/?tab=openOpportunities",
+            scraper_type=ScraperType.API,
+            min_request_interval_ms=0,
+            config={"subdomain": "emwd", "name": "Eastern Municipal Water District"},
+        )
+        scraper = BonfireScraper(cfg, batch_offset=1, batch_size=2)
+
+        payload = {
+            "success": 1,
+            "payload": {
+                "departments": {"1": {"DepartmentName": "Engineering"}},
+                "projects": {
+                    "10": {"ProjectID": "10", "ReferenceID": "IFB-10", "ProjectName": "Pipe A", "DepartmentID": "1"},
+                    "11": {"ProjectID": "11", "ReferenceID": "RFQ-11", "ProjectName": "Pump B", "DepartmentID": "1"},
+                    "12": {"ProjectID": "12", "ReferenceID": "RFP-12", "ProjectName": "Tank C", "DepartmentID": "1"},
+                },
+            },
+        }
+
+        class _Resp:
+            def __init__(self, code, data=None):
+                self.status_code = code
+                self._data = data or {}
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._data
+
+        with mock.patch("requests.get", side_effect=[_Resp(503), _Resp(200, payload)]) as get_mock, \
+             mock.patch("time.sleep"):
+            events = asyncio.run(scraper.run())
+
+        assert get_mock.call_count == 2
+        assert scraper.total_available == 3
+        assert [e.source_event_id for e in events] == ["RFQ-11", "RFP-12"]
+        assert events[0].procurement_type == "RFQ"
+
+    def test_bonfire_subdomain_extraction(self):
+        from webscraping.v2.agents.spec_onboarding import _extract_bonfire_subdomain
+
+        assert _extract_bonfire_subdomain("https://lawa.bonfirehub.com/portal/?tab=openOpportunities") == "lawa"
+        assert _extract_bonfire_subdomain("https://EMWD.bonfirehub.com/opportunities/123") == "emwd"
+        assert _extract_bonfire_subdomain("https://example.gov/bids") is None
+
+
+class TestSAMGovScraper:
+    """Unit tests for the SAM.gov Opportunities Public API v2 scraper."""
+
+    def test_sam_gov_registered_in_site_registry_and_factory(self):
+        from webscraping.v2.orchestrator.runner import SITE_REGISTRY, get_scraper
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        assert "sam_gov_ca" in SITE_REGISTRY
+        scraper = get_scraper(SITE_REGISTRY["sam_gov_ca"])
+        assert isinstance(scraper, SAMGovScraper)
+
+    def test_sam_gov_build_event_and_normalize_merges_native_naics_and_set_asides(self):
+        from webscraping.v2.pipeline.normalize import normalize_event
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        scraper = SAMGovScraper(cfg, api_key="test-key")
+        item = {
+            "noticeId": "abc123notice",
+            "solicitationNumber": "N62473-26-R-0042",
+            "title": "NAVFAC Southwest Runway Paving & Electrical Upgrade",
+            "fullParentPathName": "DEPT OF DEFENSE.DEPT OF THE NAVY.NAVFAC SOUTHWEST",
+            "postedDate": "2026-12-01",
+            "responseDeadLine": "2027-01-15T22:00:00-08:00",
+            "type": "Combined Synopsis/Solicitation",
+            "naicsCode": "237310",
+            "classificationCode": "Y1LZ",
+            "typeOfSetAside": "SBA",
+            "typeOfSetAsideDescription": "Total Small Business Set-Aside (FAR 19.5)",
+            "active": "Yes",
+            "uiLink": "https://sam.gov/opp/abc123notice/view",
+            "placeOfPerformance": {
+                "city": {"name": "SAN DIEGO"},
+                "state": {"code": "CA"},
+                "zip": "92132",
+            },
+            "pointOfContact": [
+                {
+                    "type": "secondary",
+                    "fullName": "Backup Person",
+                    "email": "backup@navy.mil",
+                },
+                {
+                    "type": "primary",
+                    "fullName": "Jane Contracting",
+                    "email": "jane.contracting@navy.mil",
+                    "phone": "619-555-0100",
+                },
+            ],
+            "resourceLinks": [
+                "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/file1/download"
+            ],
+            "award": {
+                "number": "N6247326C0001",
+                "amount": "2500000.50",
+                "date": "2026-12-10",
+                "awardee": {
+                    "name": "Pacific Civil Builders LLC",
+                    "location": {
+                        "city": {"name": "San Diego"},
+                        "state": {"code": "CA"},
+                        "zip": "92101",
+                    },
+                },
+            },
+        }
+
+        raw = scraper._build_event(item)
+        assert raw is not None
+        assert raw.source_event_id == "abc123notice"
+        assert raw.raw_metadata["solicitation_number"] == "N62473-26-R-0042"
+        assert raw.source_url == "https://sam.gov/opp/abc123notice/view"
+        assert raw.issuing_agency == "Dept Of Defense - Navfac Southwest"
+        assert raw.procurement_type == "RFP"
+        assert raw.due_date == "2027-01-15T22:00:00-08:00"
+        assert raw.contact.name == "Jane Contracting"
+        assert raw.contact.email == "jane.contracting@navy.mil"
+        assert len(raw.attachment_urls) == 1
+        assert raw.award is not None
+        assert raw.award.vendor.name == "Pacific Civil Builders LLC"
+        assert raw.award.amount_cents == 250000050
+
+        # Normalize without LLM extraction must still preserve SAM.gov's NAICS + set-aside + location
+        enriched = normalize_event(raw, extraction=None)
+        assert enriched.naics_codes == ["237310"]
+        assert enriched.set_aside_types == ["Total Small Business Set-Aside (FAR 19.5)"]
+        assert enriched.location == "San Diego, CA"
+
+        # SAM.gov literal "No Set aside used" must not populate set_aside_types
+        no_sa = scraper._build_event({
+            "noticeId": "n_nosa",
+            "title": "Unrestricted Federal Bid",
+            "typeOfSetAsideDescription": "No Set aside used",
+        })
+        assert no_sa is not None
+        assert normalize_event(no_sa, extraction=None).set_aside_types == []
+
+    def test_sam_gov_pagination_retry_and_active_filter(self):
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        cfg.min_request_interval_ms = 0
+        scraper = SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="test-key")
+
+        page = {
+            "totalRecords": 3,
+            "opportunitiesData": [
+                {
+                    "noticeId": "n1",
+                    "solicitationNumber": "SOL-1",
+                    "title": "Active Bid 1",
+                    "active": "Yes",
+                    "reponseDeadLine": "2027-01-20T17:00:00Z",
+                },
+                {
+                    "noticeId": "n2",
+                    "solicitationNumber": "SOL-2",
+                    "title": "Archived Bid",
+                    "active": "No",
+                },
+                {
+                    "noticeId": "n3",
+                    "solicitationNumber": "SOL-3",
+                    "title": "Active Bid 2",
+                    "active": "Yes",
+                },
+            ],
+        }
+
+        class _Resp:
+            def __init__(self, code, data=None, headers=None):
+                self.status_code = code
+                self._data = data or {}
+                self.headers = headers or {}
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._data
+
+        with mock.patch(
+            "requests.get",
+            side_effect=[_Resp(429, headers={"Retry-After": "1"}), _Resp(200, page)],
+        ) as get_mock, mock.patch("time.sleep"):
+            events = asyncio.run(scraper.run())
+
+        assert get_mock.call_count == 2
+        assert scraper.total_available == 3
+        assert [e.source_event_id for e in events] == ["n1", "n3"]
+        assert events[0].due_date == "2027-01-20T17:00:00Z"
+
+    def test_sam_gov_missing_key_raises_clear_error(self):
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        scraper = SAMGovScraper(cfg)
+        with mock.patch("webscraping.v2.scrapers.sam_gov.resolve_sam_gov_api_key", return_value=""):
+            with pytest.raises(RuntimeError, match="SAM_GOV_API_KEY not configured"):
+                asyncio.run(scraper.run())
+
+    def test_sam_gov_error_redacts_api_key(self):
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        scraper = SAMGovScraper(cfg, api_key="super-secret-sam-key-123")
+
+        class _FailResp:
+            status_code = 403
+            headers = {}
+
+            def raise_for_status(self):
+                raise RuntimeError(
+                    "403 Client Error for url: https://api.sam.gov/opportunities/v2/search?api_key=super-secret-sam-key-123&state=CA"
+                )
+
+        with mock.patch("requests.get", return_value=_FailResp()), mock.patch("time.sleep"):
+            with pytest.raises(RuntimeError) as exc_info:
+                scraper._request_json(
+                    "https://api.sam.gov/opportunities/v2/search",
+                    params={"api_key": "super-secret-sam-key-123", "state": "CA"},
+                    max_attempts=1,
+                )
+
+        assert "super-secret-sam-key-123" not in str(exc_info.value)
+        assert "api_key=REDACTED" in str(exc_info.value)
+
+    def test_sam_gov_advances_page_index_by_one(self):
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        cfg.min_request_interval_ms = 0
+        cfg.config = {**(cfg.config or {}), "page_size": 2}
+        scraper = SAMGovScraper(cfg, batch_offset=1, batch_size=3, api_key="test-key")
+
+        page0 = {
+            "totalRecords": 4,
+            "opportunitiesData": [
+                {"noticeId": "n0", "title": "Bid 0", "active": "Yes"},
+                {"noticeId": "n1", "title": "Bid 1", "active": "Yes"},
+            ],
+        }
+        page1 = {
+            "totalRecords": 4,
+            "opportunitiesData": [
+                {"noticeId": "n2", "title": "Bid 2", "active": "Yes"},
+                {"noticeId": "n3", "title": "Bid 3", "active": "Yes"},
+            ],
+        }
+
+        class _Resp:
+            def __init__(self, data):
+                self.status_code = 200
+                self.headers = {}
+                self._data = data
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self._data
+
+        seen_offsets = []
+
+        def fake_get(url, params=None, **kwargs):
+            seen_offsets.append(params["offset"])
+            return _Resp(page0 if params["offset"] == 0 else page1)
+
+        with mock.patch("requests.get", side_effect=fake_get):
+            events = asyncio.run(scraper.run())
+
+        assert seen_offsets == [0, 1]
+        assert [e.source_event_id for e in events] == ["n1", "n2", "n3"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestMergeExtractionNulls:
+    """A null from the LLM must not cost us the rest of the extraction."""
+
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_null_fields_keep_other_data(self, count):
+        from webscraping.v2.models import AttachmentExtraction
+        from webscraping.v2.pipeline.enrich import merge_extractions
+        ext = {
+            "key_requirements_summary": None,
+            "certifications_required": None,
+            "licenses_required": ["CSLB Class A"],
+        }
+        result = AttachmentExtraction(**merge_extractions([ext] * count))
+        assert result.key_requirements_summary == "Unknown"
+        assert result.licenses_required == ["CSLB Class A"]
+        assert result.certifications_required == []

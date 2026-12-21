@@ -168,7 +168,7 @@ function MiniCalendar({ entries }: { entries: CalEntry[] }) {
           return (
             <div
               key={i}
-              className={`aspect-square rounded-md text-xs flex flex-col items-center justify-start p-1 ${
+              className={`h-14 sm:h-16 rounded-md text-xs flex flex-col items-center justify-start p-1 ${
                 c.day === null
                   ? ""
                   : isToday
@@ -225,6 +225,15 @@ export default function HomePage() {
           const cached = getCachedProfile(data.user_id);
           const companyName = cached?.companyName?.trim();
           setDisplayName(companyName || data.username || "there");
+          if (!companyName) {
+            fetch("/api/profile/", { cache: "no-store" })
+              .then((res) => (res.ok ? res.json() : null))
+              .then((p) => {
+                const name = (p?.companyName ?? p?.profile?.companyName)?.trim();
+                if (!cancelled && name) setDisplayName(name);
+              })
+              .catch(() => {});
+          }
         } else {
           router.replace("/login");
         }

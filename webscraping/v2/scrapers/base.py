@@ -46,11 +46,19 @@ class BaseScraper(ABC):
         return self._s3
 
     def throttle(self):
-        """Enforce minimum delay between requests."""
+        """Enforce minimum delay between requests (synchronous)."""
         now = time.time()
         elapsed = now - self._last_request_time
         if elapsed < self._request_interval:
             time.sleep(self._request_interval - elapsed)
+        self._last_request_time = time.time()
+
+    async def async_throttle(self):
+        """Enforce minimum delay between requests without blocking the event loop."""
+        now = time.time()
+        elapsed = now - self._last_request_time
+        if elapsed < self._request_interval:
+            await asyncio.sleep(self._request_interval - elapsed)
         self._last_request_time = time.time()
 
     @abstractmethod

@@ -12,7 +12,8 @@ import { getFullProfile } from "@/db/queries/profile";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
-export type ImpressionSurface = "matches" | "detail";
+const SURFACES = ["matches", "matches_sub", "detail"] as const;
+export type ImpressionSurface = (typeof SURFACES)[number];
 
 export interface ShownItem {
   rfpId: string;
@@ -46,7 +47,7 @@ export function parseImpressionBody(
 ): { surface: ImpressionSurface; items: ShownItem[] } | null {
   if (!body || typeof body !== "object") return null;
   const { surface, items } = body as { surface?: unknown; items?: unknown };
-  if (surface !== "matches" && surface !== "detail") return null;
+  if (!SURFACES.includes(surface as ImpressionSurface)) return null;
   if (!Array.isArray(items) || items.length > maxItems) return null;
 
   const out = new Map<string, ShownItem>();
@@ -55,14 +56,14 @@ export function parseImpressionBody(
     const { rfpId, score, position } = raw as Record<string, unknown>;
     if (typeof rfpId !== "string" || !rfpId || rfpId.length > MAX_RFP_ID_LEN) continue;
     if (typeof score !== "number" || !Number.isFinite(score)) continue;
-    if (surface === "matches") {
+    if (surface !== "detail") {
       if (!Number.isInteger(position) || (position as number) < 1 || (position as number) > 100_000) continue;
       out.set(rfpId, { rfpId, score, position: position as number });
     } else {
       out.set(rfpId, { rfpId, score, position: null });
     }
   }
-  return { surface, items: [...out.values()] };
+  return { surface: surface as ImpressionSurface, items: [...out.values()] };
 }
 
 /** Flatten a MatchResult into the feature columns of match_impressions. */
@@ -157,7 +158,7 @@ export async function logMatchOutcome(o: {
       .select({ id: matchImpressions.id })
       .from(matchImpressions)
       .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
-      .orderBy(sql`${matchImpressions.surface} = 'matches' DESC`, desc(matchImpressions.shownAt))
+      .orderBy(sql`${matchImpressions.surface} <> 'detail' DESC`, desc(matchImpressions.shownAt))
       .limit(1);
     await db.insert(matchOutcomes).values({
       impressionId: impression?.id ?? null,
