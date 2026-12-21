@@ -69,6 +69,17 @@ export async function getPendingUserByEmail(
   return row ?? null;
 }
 
+export async function getPendingUserById(
+  id: PendingUser["id"],
+): Promise<PendingUser | null> {
+  const [row] = await db
+    .select()
+    .from(pendingUsers)
+    .where(eq(pendingUsers.id, id))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function getPendingUserByUsername(
   username: string,
 ): Promise<PendingUser | null> {
@@ -78,6 +89,17 @@ export async function getPendingUserByUsername(
     .where(eq(pendingUsers.username, username))
     .limit(1);
   return row ?? null;
+}
+
+/** Restart a pending signup's expiry, e.g. when its email is re-sent. */
+export async function extendPendingUserExpiry(
+  id: PendingUser["id"],
+  expiresAt: Date,
+): Promise<void> {
+  await db
+    .update(pendingUsers)
+    .set({ expiresAt })
+    .where(eq(pendingUsers.id, id));
 }
 
 /**

@@ -395,7 +395,8 @@ class TestSiteRegistry:
         from webscraping.v2.orchestrator.runner import SITE_REGISTRY
         assert len(SITE_REGISTRY) > 50  # 62 expected
         assert "caleprocure" in SITE_REGISTRY
-        assert "la_city" in SITE_REGISTRY
+        assert SITE_REGISTRY["la_ramp"].enabled
+        assert "la_city" not in SITE_REGISTRY  # replaced by la_ramp
         assert "sf_city" in SITE_REGISTRY
 
     def test_planetbids_sites_present(self):
@@ -2895,3 +2896,179 @@ class TestCalEprocureEventIds:
         a = {"aucId": "1", "agency": "Caltrans"}
         b = {"aucId": "1", "agency": "CDCR"}  # same number, different agency
         assert dedupe_rows([a, b, dict(a), dict(b)]) == [a, b]
+
+
+class TestLARampScraper:
+    """Unit tests for the LA RAMP open-data scraper. Rows mirror real ones."""
+
+    def _row(self, **overrides):
+        row = {
+            "rampid": "233500",
+            "title": "IFB #25-0108 - TRANSPORTATION SERVICES - Closing: 1/14/2027 12:00 PM",
+            "stagename": "Open",
+            "category": "Personal Services",
+            "type": "None",
+            "bidpost": "2026-12-01T18:00:00.000",
+            "closedate": "2027-01-14T20:00:00.000",
+            "department": "Los Angeles County",
+            "url": {"url": "https://www.rampla.org/s/opportunity-details?id=006X"},
+        }
+        row.update(overrides)
+        return row
+
+    def _scraper(self):
+        from webscraping.v2.scrapers.la_ramp import LARampScraper, get_la_ramp_site_configs
+
+        cfg = get_la_ramp_site_configs()["la_ramp"]
+        cfg.min_request_interval_ms = 0
+        return LARampScraper(cfg)
+
+    def _run(self, responses):
+        import asyncio
+        import unittest.mock as mock
+
+        scraper = self._scraper()
+        with mock.patch("requests.get", side_effect=responses) as get_mock, \
+             mock.patch("time.sleep"):
+            return asyncio.run(scraper.run()), scraper, get_mock
+
+    def _resp(self, code, rows=None):
+        import unittest.mock as mock
+        import requests
+
+        resp = mock.Mock(status_code=code)
+        resp.json.return_value = rows
+        if code >= 400:
+            resp.raise_for_status.side_effect = requests.exceptions.HTTPError(str(code))
+        return resp
+
+    def test_factory(self):
+        from webscraping.v2.orchestrator.runner import SITE_REGISTRY, get_scraper
+        from webscraping.v2.scrapers.la_ramp import LARampScraper
+
+        assert isinstance(get_scraper(SITE_REGISTRY["la_ramp"]), LARampScraper)
+
+    def test_county_row(self):
+        ev = self._scraper()._build_event(self._row())
+        assert ev.source_event_id == "233500"
+        assert ev.title == "IFB #25-0108 - TRANSPORTATION SERVICES"
+        assert ev.issuing_agency == "County of Los Angeles"
+        assert ev.due_date == "2027-01-14T20:00:00Z"
+        assert ev.posted_date == "2026-12-01T18:00:00Z"
+        assert ev.procurement_type == "IFB"  # from the title, since type is "None"
+        assert normalize_event(ev).location == "Los Angeles County, CA"
+
+    def test_city_department_row(self):
+        ev = self._scraper()._build_event(self._row(
+            title="Operation of City-Owned Animal Service Centers",
+            type="RFQ-Prequal", department="Animal Services", category="None",
+        ))
+        assert ev.issuing_agency == "City of Los Angeles - Animal Services"
+        assert ev.procurement_type == "RFQ"
+        assert "Category" not in ev.description
+        assert normalize_event(ev).location == "Los Angeles, CA"
+
+    @pytest.mark.parametrize("suffix,continuous", [
+        (" - Closing: Continuous", True),
+        (" - Closing: Continuo", True),
+        (" - Closing: 6/30/2028 12:", False),
+        (" - Closi", False),
+    ])
+    def test_closing_suffix_is_removed_even_when_cut_off(self, suffix, continuous):
+        ev = self._scraper()._build_event(self._row(title="743-SH - Elevator Maintenance" + suffix))
+        assert ev.title == "743-SH - Elevator Maintenance"
+        assert ev.raw_metadata["continuous"] is continuous
+
+    def test_title_ending_in_closure_is_kept(self):
+        ev = self._scraper()._build_event(self._row(title="Landfill Repairs - Closure"))
+        assert ev.title == "Landfill Repairs - Closure"
+
+    def test_unlisted_rows(self):
+        s = self._scraper()
+        assert s._build_event(self._row(title="*CANCELLED* SOFTBALL FIELD UPGRADES")) is None
+        assert s._build_event(self._row(department="Airports, Los Angeles World")) is None
+        assert s.unreadable_event_ids == set()  # skipped on purpose, so may be closed
+
+    def test_missing_close_date(self):
+        row = self._row()
+        del row["closedate"]
+        assert self._scraper()._build_event(row).due_date is None
+
+    def test_no_llm_enrichment(self):
+        from webscraping.v2.pipeline.enrich import build_description_enrichment_text
+
+        ev = self._scraper()._build_event(self._row(title="Long title " * 20))
+        assert len(ev.description) > 120
+        assert build_description_enrichment_text(ev) is None
+
+    def test_retry(self):
+        rows = [self._row(rampid=str(i)) for i in range(3)]
+        events, _, get_mock = self._run([self._resp(503), self._resp(200, rows)])
+        assert get_mock.call_count == 2
+        assert [e.source_event_id for e in events] == ["0", "1", "2"]
+
+    def _scrape_through_lambda(self, s3, rows):
+        """Run the Lambda's single-site mode; return each stored bid's status."""
+        import asyncio
+        import json
+        import unittest.mock as mock
+        from webscraping.v2.deploy import lambda_handler
+        from webscraping.v2.orchestrator import runner
+
+        loop = asyncio.new_event_loop()
+        try:
+            with mock.patch("requests.get", return_value=self._resp(200, rows)), \
+                 mock.patch.object(runner, "get_s3", return_value=s3), \
+                 mock.patch.object(runner, "record_run"), \
+                 mock.patch.object(runner, "notify_rfp_cache_sync"), \
+                 mock.patch.object(lambda_handler, "_cleanup_tmp"), \
+                 mock.patch.object(lambda_handler, "_invoke_async") as invoke, \
+                 mock.patch("asyncio.get_event_loop", return_value=loop):
+                resp = lambda_handler.handler({"site_id": "la_ramp"}, None)
+        finally:
+            loop.close()
+        invoke.assert_not_called()
+        assert json.loads(resp["body"])["results"]["la_ramp"]["status"] == "ok"
+        return {e["source_event_id"]: e["status"] for e in json.loads(s3.body)["events"]}
+
+    def test_single_site_lambda_closes_only_absent_bids(self):
+        import io
+        from botocore.exceptions import ClientError
+
+        class FakeS3:
+            body = None
+
+            def get_object(self, **kw):
+                if self.body is None:
+                    raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+                return {"ETag": "x", "Body": io.BytesIO(self.body)}
+
+            def put_object(self, **kw):
+                self.body = kw["Body"].encode()
+
+        s3 = FakeS3()
+        ids = ("valid", "no_url", "no_title", "gone")
+        first = self._scrape_through_lambda(s3, [self._row(rampid=i) for i in ids])
+        assert set(first.values()) == {"open"}
+
+        second = self._scrape_through_lambda(s3, [
+            self._row(rampid="valid"),
+            self._row(rampid="no_url", url=None),
+            self._row(rampid="no_title", title=None),
+        ])
+        assert second == {
+            "valid": "open", "no_url": "open", "no_title": "open", "gone": "closed",
+        }
+
+    def test_bad_responses_raise_so_bids_are_not_closed(self):
+        import requests
+        from webscraping.v2.scrapers.la_ramp import ROW_LIMIT
+
+        with pytest.raises(requests.exceptions.HTTPError):
+            self._run([self._resp(503)] * 3)
+        with pytest.raises(requests.exceptions.HTTPError):
+            self._run([self._resp(404)])
+        for rows in ([], {"error": True}, [self._row()] * ROW_LIMIT,
+                     [self._row(url=None)], [self._row(), self._row(rampid=None)]):
+            with pytest.raises(RuntimeError):
+                self._run([self._resp(200, rows)])

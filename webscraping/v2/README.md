@@ -6,7 +6,7 @@ The v2 scraping system collects RFPs (Requests for Proposals) from California
 state, county, and municipal procurement portals. It runs on AWS Lambda
 (container image) and is triggered by EventBridge every 48 hours.
 
-Sources fall into six families:
+Sources fall into seven families:
 
 - **Cal eProcure** — 1 state-level portal (~530 active events). Full pipeline:
   inline PDF download → text extraction → LLM enrichment.
@@ -25,6 +25,9 @@ Sources fall into six families:
   (LAWA/LAX, MTC, EMWD, ACWD, EGUSD, MST, AC Transit, Alameda County, Oakland,
   Irvine, Solano County, Yolo County, OUSD, LACCD, Omnitrans, CalWater) plus
   dynamic S3 registry (`registry/bonfire.json`) and zero-cost auto-onboarding.
+- **LA RAMP** — City of Los Angeles open dataset of RAMP bids (site `la_ramp`),
+  including cross-posted LA County, LADWP and LAUSD bids. One public JSON
+  request; no documents or descriptions.
 - **SAM.gov (Federal — California)** — Official GSA Opportunities Public API v2
   (`https://api.sam.gov/opportunities/v2/search`, site `sam_gov_ca`), scoped to
   active federal solicitations with Place of Performance in California
@@ -84,7 +87,8 @@ See [COVERAGE.md](COVERAGE.md) for the full field-by-field matrix. Quick read:
 | BidSync | 15 | none | n/a | — | active (metadata only) |
 | OpenGov | 9 code seeds + S3 dynamic registry | — | ✓ direct API + S3 mirror | — | active (direct JSON API) |
 | Bonfire | 16 verified CA portals + S3 dynamic registry | — | — (portal links) | — | active (direct JSON API) |
-| Agentic (LA, SF) | 2 | — | n/a | — | disabled in registry |
+| LA RAMP | 1 | none | — (portal links) | — | active (open dataset, metadata only) |
+| Agentic (SF) | 1 | — | n/a | — | disabled in registry |
 
 ### LLM enrichment
 

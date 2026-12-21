@@ -133,7 +133,7 @@ export async function POST(request: Request) {
     const verificationToken = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + VERIFICATION_TTL_MS);
 
-    await upsertPendingUser({
+    const pending = await upsertPendingUser({
       username,
       email,
       passwordHash,
@@ -144,7 +144,9 @@ export async function POST(request: Request) {
     const host = request.headers.get("host") || "localhost:3000";
     const proto = request.headers.get("x-forwarded-proto") || "http";
     const emailSent = await sendVerificationEmail(
-      email,
+      // The stored (lowercased) address, so the mailbox that gets verified is
+      // the one on the account and the one any resend goes to.
+      pending.email,
       username,
       verificationToken,
       host,
@@ -157,15 +159,17 @@ export async function POST(request: Request) {
       ip: request.headers.get("x-forwarded-for") || undefined,
     });
     // KPI funnel stage 2: SES called (success-or-fallback) and pending row
-    // exists. `emailSent=false` means CIVITAS_FROM_EMAIL wasn't set so the
-    // helper logged to console — still record the event so we can see the
+    // exists. `emailSent=false` means Resend rejected the send or its env vars
+    // are missing in production — still record the event so we can see the
     // gap between sends and SES-actual-delivery downstream.
     void recordEvent(username, "signup_verification_sent", { emailSent });
 
     return NextResponse.json(
       {
         pending: true,
-        email,
+        // Unguessable handle for this attempt; authorizes resends, not login.
+        signupId: pending.id,
+        email: pending.email,
         emailSent,
       },
       { status: 202, headers: { "Cache-Control": "no-store" } },

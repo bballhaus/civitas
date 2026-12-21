@@ -511,8 +511,11 @@ MIN_DESCRIPTION_CHARS_FOR_ENRICH = 120
 def build_description_enrichment_text(event: RawScrapedEvent) -> Optional[str]:
     """Build a structured text block for description-only enrichment when no PDFs exist.
 
-    Returns None when the event lacks enough descriptive text to warrant an LLM call.
+    Returns None when the event lacks enough descriptive text to warrant an LLM call,
+    or when the scraper says its description only repeats listing fields.
     """
+    if event.raw_metadata.get("skip_description_enrichment"):
+        return None
     desc = (event.description or "").strip()
     if len(desc) < MIN_DESCRIPTION_CHARS_FOR_ENRICH:
         return None
