@@ -40,7 +40,8 @@ export async function POST(request: Request) {
     const successMsg = "If an account with that email exists, a reset link has been sent.";
 
     const user = await getUserByEmail(email);
-    if (!user) {
+    // No reset for an account that is being deleted.
+    if (!user || user.deletionRequestedAt) {
       return NextResponse.json({ message: successMsg });
     }
 

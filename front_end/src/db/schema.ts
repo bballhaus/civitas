@@ -35,6 +35,11 @@ export const users = pgTable("users", {
   // out of all devices"). A session JWT carries the version it was issued
   // under and is rejected once the two differ.
   sessionVersion: integer("session_version").notNull().default(0),
+  // Set when the user deletes their account. From that moment the account
+  // is closed (no sign-in, no sessions) but the row stays until its stored
+  // files are confirmed gone, which also keeps the username and email
+  // reserved. See lib/account-deletion.ts.
+  deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

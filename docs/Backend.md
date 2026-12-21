@@ -223,7 +223,7 @@ columns added since the original spec:
 | POST | `/api/auth/change-email/` | Cookie | Requires current password; emails a confirmation link to the new address |
 | POST | `/api/auth/confirm-email-change/` | Token | Apply the email change, notify the old address (GET only redirects to the confirm page) |
 | GET | `/api/auth/export/` | Cookie | Download the account's data as JSON |
-| POST | `/api/auth/delete-account/` | Cookie | Requires current password; purges the user's S3 files (all versions), then deletes their rows |
+| POST | `/api/auth/delete-account/` | Cookie | Requires current password; closes the account, purges its S3 files (all versions), then deletes its rows. 202 if file cleanup is pending |
 | POST | `/api/email/unsubscribe/` | Token | Turn off the daily roundup from the email's signed link (GET only redirects to the confirm page) |
 
 Auth responses set `Cache-Control: no-store`.

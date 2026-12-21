@@ -1,5 +1,7 @@
-// Delete account. Permanent: requires the current password, removes the
-// user's data (see lib/account-deletion.ts) and clears the session cookie.
+// Delete account. Permanent: requires the current password, closes the
+// account, removes the user's data (see lib/account-deletion.ts) and clears
+// the session cookie. Answers 202 when the account is closed but file
+// cleanup is still pending.
 
 import { NextResponse } from "next/server";
 import { clearAuthCookie, getAuthenticatedUser, verifyPassword } from "@/lib/auth";
@@ -32,35 +34,41 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Current password is incorrect." }, { status: 400 });
     }
 
+    let filesPending = false;
     try {
       await deleteAccount(user);
     } catch (err) {
       if (!(err instanceof AccountFilesError)) throw err;
-      // Files are still in S3, so the account was deliberately left alone.
-      console.error("Delete account: file purge failed:", err.cause);
+      // The account is closed, but some files are still in S3. The hourly
+      // cron retries until they are gone, then removes the row.
+      filesPending = true;
+      console.error("Delete account: file purge failed, deletion pending:", err.cause);
       recordError(user.username, {
         source: "api/auth/delete-account",
-        code: "S3_PURGE_FAILED",
+        code: "S3_PURGE_PENDING",
         message: err.cause instanceof Error ? err.cause.message : String(err.cause),
-        statusCode: 503,
+        statusCode: 202,
       });
-      return NextResponse.json(
-        {
-          error:
-            "We couldn't delete your stored files, so your account was not deleted. Please try again in a few minutes.",
-        },
-        { status: 503 },
-      );
     }
 
     logSecurityEvent({
       type: "account_deleted",
       username: user.username,
       ip: request.headers.get("x-forwarded-for") || undefined,
+      details: filesPending ? "file cleanup pending" : undefined,
     });
     void recordEvent(user.username, "account_deleted");
 
-    const response = NextResponse.json({ message: "Your account has been deleted." });
+    const response = filesPending
+      ? NextResponse.json(
+          {
+            message:
+              "Your account is closed and you have been signed out. We are still removing your stored files and will finish automatically.",
+            pending: true,
+          },
+          { status: 202 },
+        )
+      : NextResponse.json({ message: "Your account has been deleted." });
     clearAuthCookie(response);
     return response;
   } catch (err) {

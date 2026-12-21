@@ -4,7 +4,7 @@
 // old S3 user-json approach. Password hashing happens in the auth library;
 // this file only persists the already-hashed value.
 
-import { eq, sql } from "drizzle-orm";
+import { eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "../client";
 import { users, profiles, type User } from "../schema";
 
@@ -83,11 +83,36 @@ export async function setEmailVerified(userId: string): Promise<void> {
  */
 export async function getSessionVersion(userId: string): Promise<number | null> {
   const [row] = await db
-    .select({ sessionVersion: users.sessionVersion })
+    .select({
+      sessionVersion: users.sessionVersion,
+      deletionRequestedAt: users.deletionRequestedAt,
+    })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return row ? row.sessionVersion : null;
+  // An account that is being deleted has no valid sessions.
+  if (!row || row.deletionRequestedAt) return null;
+  return row.sessionVersion;
+}
+
+/**
+ * Close the account ahead of deletion: stamps deletion_requested_at (kept
+ * if already set) and invalidates every session.
+ */
+export async function markDeletionRequested(userId: string): Promise<void> {
+  await db
+    .update(users)
+    .set({
+      deletionRequestedAt: sql`coalesce(${users.deletionRequestedAt}, now())`,
+      sessionVersion: sql`${users.sessionVersion} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.id, userId));
+}
+
+/** Accounts closed by their owner whose cleanup has not finished yet. */
+export async function getUsersPendingDeletion(): Promise<User[]> {
+  return db.select().from(users).where(isNotNull(users.deletionRequestedAt));
 }
 
 /** Invalidate every session the user has. Returns the new version. */

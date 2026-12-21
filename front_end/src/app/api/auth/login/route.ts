@@ -41,7 +41,8 @@ export async function POST(request: Request) {
     const user =
       (await getUserByUsername(username)) ??
       (username.includes("@") ? await getUserByEmail(username) : null);
-    if (!user) {
+    // An account that is being deleted is closed; treat it as unknown.
+    if (!user || user.deletionRequestedAt) {
       // Constant-time-ish: don't leak whether the username exists.
       // bcrypt.compare against a dummy hash would be more strictly constant,
       // but the rate limiter mitigates the timing-oracle risk in practice.

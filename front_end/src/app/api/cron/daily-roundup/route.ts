@@ -15,7 +15,7 @@
 // not user-authenticated — it has to act on behalf of every opted-in user.
 
 import { NextResponse } from "next/server";
-import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db/client";
 import { matchState, profiles, rfpCache, users } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
@@ -24,6 +24,7 @@ import { sendDailyRoundupEmail, type RoundupRfp } from "@/lib/email";
 import { notWithdrawnClause, visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 import { recordError } from "@/lib/event-log";
 import { signUnsubscribeToken } from "@/lib/auth";
+import { retryPendingDeletions } from "@/lib/account-deletion";
 
 const DIGEST_HOUR = 7; // 7am local
 const DEDUPE_HOURS = 23; // belt-and-suspenders against duplicate firings
@@ -72,6 +73,17 @@ export async function POST(request: Request) {
   // Wrap the handler body so we always emit a structured JSON error
   // instead of a blank 500. Vercel's default 500 is content-length: 0,
   // which is impossible to debug from the EventBridge/Lambda side.
+  // This is the only hourly hook the app has, so it also finishes account
+  // deletions whose file cleanup failed when they were requested. Never
+  // throws, and never blocks the roundup.
+  const deletions = await retryPendingDeletions().catch((err) => {
+    console.error("[cron/daily-roundup] pending-deletion retry crashed:", err);
+    return null;
+  });
+  if (deletions && (deletions.finished > 0 || deletions.pending > 0)) {
+    console.log("[cron/daily-roundup] pending account deletions:", deletions);
+  }
+
   try {
     return await runRoundup();
   } catch (err) {
@@ -107,7 +119,7 @@ async function runRoundup() {
     })
     .from(profiles)
     .innerJoin(users, eq(users.id, profiles.userId))
-    .where(eq(profiles.dailyRoundupEnabled, true));
+    .where(and(eq(profiles.dailyRoundupEnabled, true), isNull(users.deletionRequestedAt)));
 
   const due: DueCandidate[] = [];
   for (const c of candidates) {
