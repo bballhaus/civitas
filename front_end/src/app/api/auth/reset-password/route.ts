@@ -1,6 +1,12 @@
+// Reset password — Postgres-backed (Architecture-v2 § 11).
+//
+// Redeems the single-use token from the emailed link, stores the new hash,
+// and signs the account out everywhere.
+
 import { NextResponse } from "next/server";
 import { hashPassword, validatePassword } from "@/lib/auth";
-import { getUserData, saveUserData } from "@/lib/user-data";
+import { consumeAccountToken } from "@/db/queries/account-tokens";
+import { getUserById, updatePasswordHash, bumpSessionVersion } from "@/db/queries/users";
 import { logSecurityEvent } from "@/lib/security-log";
 import { recordEvent, recordError } from "@/lib/event-log";
 
@@ -8,46 +14,39 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const token = (body.token || "").trim();
-    const username = (body.username || "").trim().toLowerCase();
     const newPassword = body.new_password || "";
 
-    if (!token || !username || !newPassword) {
+    if (!token || !newPassword) {
       return NextResponse.json(
-        { error: "Token, username, and new password are required." },
-        { status: 400 }
+        { error: "Token and new password are required." },
+        { status: 400 },
       );
     }
 
+    // Validate before redeeming, so a weak password does not burn the link.
     const passwordError = validatePassword(newPassword);
     if (passwordError) {
       return NextResponse.json({ error: passwordError }, { status: 400 });
     }
 
-    const data = await getUserData(username);
-    if (!data) {
-      return NextResponse.json({ error: "Invalid reset link." }, { status: 400 });
+    const row = await consumeAccountToken(token, "password_reset");
+    const user = row ? await getUserById(row.userId) : null;
+    if (!user) {
+      return NextResponse.json(
+        { error: "Invalid or expired reset link. Please request a new one." },
+        { status: 400 },
+      );
     }
 
-    if (!data.password_reset_token || data.password_reset_token !== token) {
-      return NextResponse.json({ error: "Invalid or expired reset link." }, { status: 400 });
-    }
-
-    if (data.password_reset_expires && new Date(data.password_reset_expires) < new Date()) {
-      return NextResponse.json({ error: "Reset link has expired. Please request a new one." }, { status: 400 });
-    }
-
-    // Update password and clear reset token
-    data.password_hash = await hashPassword(newPassword);
-    delete data.password_reset_token;
-    delete data.password_reset_expires;
-    await saveUserData(username, data);
+    await updatePasswordHash(user.id, await hashPassword(newPassword));
+    await bumpSessionVersion(user.id);
 
     logSecurityEvent({
       type: "password_reset_complete",
-      username,
+      username: user.username,
       ip: request.headers.get("x-forwarded-for") || undefined,
     });
-    void recordEvent(username, "password_reset_complete");
+    void recordEvent(user.username, "password_reset_complete");
 
     return NextResponse.json({ message: "Password has been reset. You can now log in." });
   } catch (err) {

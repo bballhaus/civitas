@@ -213,12 +213,18 @@ columns added since the original spec:
 | POST | `/api/auth/signup/` | No | Write `pending_users`, send verification email |
 | POST | `/api/auth/resend-verification/` | No | Re-send the link for a pending signup |
 | GET | `/api/auth/verify-email/` | Token | Promote `pending_users` → `users`, set JWT cookie |
-| POST | `/api/auth/login/` | No | Authenticate, set JWT cookie |
+| POST | `/api/auth/login/` | No | Authenticate with username or email, set JWT cookie |
 | POST | `/api/auth/logout/` | Cookie | Clear JWT cookie |
 | GET | `/api/auth/me/` | Cookie | Current user (`?include_profile=1` for full profile + pipeline buckets) |
-| POST | `/api/auth/change-password/` | Cookie | Requires current password |
-| POST | `/api/auth/forgot-password/` | No | Create reset token + email |
-| POST | `/api/auth/reset-password/` | Token | Validate and apply new password |
+| POST | `/api/auth/change-password/` | Cookie | Requires current password; signs out other sessions |
+| POST | `/api/auth/forgot-password/` | No | Create reset token (`account_tokens`) + email |
+| POST | `/api/auth/reset-password/` | Token | Redeem the token, apply new password, sign out all sessions |
+| POST | `/api/auth/logout-all/` | Cookie | Sign out of all devices (bumps `users.session_version`) |
+| POST | `/api/auth/change-email/` | Cookie | Requires current password; emails a confirmation link to the new address |
+| GET | `/api/auth/confirm-email-change/` | Token | Apply the email change, notify the old address |
+| GET | `/api/auth/export/` | Cookie | Download the account's data as JSON |
+| POST | `/api/auth/delete-account/` | Cookie | Requires current password; deletes the user's rows and S3 files |
+| GET, POST | `/api/email/unsubscribe/` | Token | Turn off the daily roundup from the email's signed link |
 
 Auth responses set `Cache-Control: no-store`.
 

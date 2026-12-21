@@ -23,6 +23,7 @@ import { matchV2 } from "@/lib/matching-v2";
 import { sendDailyRoundupEmail, type RoundupRfp } from "@/lib/email";
 import { notWithdrawnClause, visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 import { recordError } from "@/lib/event-log";
+import { signUnsubscribeToken } from "@/lib/auth";
 
 const DIGEST_HOUR = 7; // 7am local
 const DEDUPE_HOURS = 23; // belt-and-suspenders against duplicate firings
@@ -186,7 +187,10 @@ async function runRoundup() {
       detailUrl: `${origin}/matches/${encodeURIComponent(rfp.id)}`,
     }));
 
-    const ok = await sendDailyRoundupEmail(c.email, items, origin);
+    const unsubscribeUrl = `${origin}/api/email/unsubscribe?token=${encodeURIComponent(
+      await signUnsubscribeToken(c.userId),
+    )}`;
+    const ok = await sendDailyRoundupEmail(c.email, items, origin, unsubscribeUrl);
     if (!ok) continue;
 
     await db

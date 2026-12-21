@@ -57,12 +57,27 @@ JWT expiry is 7 days, sourced from `auth.jwtExpiryDays` in `civitas.config.json`
 
 Full forgot-password flow with token-based reset:
 1. User submits email to `/api/auth/forgot-password/`
-2. Server generates a `crypto.randomUUID()` token with 1-hour expiry
-3. Email sent via Resend (or logged to console in dev when `RESEND_API_KEY` is unset)
-4. User clicks link to `/reset-password?token=...&username=...`
-5. Server validates token, hashes new password, clears token
+2. Server generates a random 32-byte token with 1-hour expiry and stores only its SHA-256 in `account_tokens`
+3. Email sent via Resend (or logged to console in dev when `RESEND_API_KEY` is unset). The link uses `CIVITAS_APP_ORIGIN`, not the request's Host header
+4. User clicks link to `/reset-password?token=...`
+5. Server redeems the token (single use), hashes the new password, and signs the account out everywhere
 
-**Files:** `front_end/src/app/api/auth/forgot-password/route.ts`, `reset-password/route.ts`, `front_end/src/app/forgot-password/page.tsx`, `reset-password/page.tsx`
+**Files:** `front_end/src/app/api/auth/forgot-password/route.ts`, `reset-password/route.ts`, `front_end/src/db/queries/account-tokens.ts`, `front_end/src/app/forgot-password/page.tsx`, `reset-password/page.tsx`
+
+### Session Revocation
+
+Session JWTs carry the `users.session_version` they were issued under. `getAuthenticatedUser` looks the user up on every request and rejects a token whose version is stale or whose user no longer exists. The version is bumped by a password change or reset and by "Sign out of all devices" (`/api/auth/logout-all/`), so those end every other session at once. Deleting an account ends its sessions the same way.
+
+### Account Self-Service
+
+From the Account section of the profile page, each gated on the current password where it changes or destroys something:
+- **Change email:** a confirmation link goes to the new address (24-hour, single-use token in `account_tokens`); the address changes only when it is opened, and the old address is notified.
+- **Download my data:** `/api/auth/export/` returns the user's rows as JSON, without password hashes or embeddings.
+- **Delete account:** removes the `users` row (every user-owned table cascades) and then the user's S3 objects. S3 cleanup is best effort and failures are logged. KPI events already written to DynamoDB are not removed.
+
+### Unsubscribe
+
+Daily roundup emails carry a signed, non-expiring unsubscribe link and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058). The token has a `purpose` claim and no username, so it can never be used as a session.
 
 ### Email Verification
 

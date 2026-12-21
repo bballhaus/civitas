@@ -4,7 +4,7 @@
 // old S3 user-json approach. Password hashing happens in the auth library;
 // this file only persists the already-hashed value.
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../client";
 import { users, profiles, type User } from "../schema";
 
@@ -75,4 +75,43 @@ export async function setEmailVerified(userId: string): Promise<void> {
     .update(users)
     .set({ emailVerified: true, updatedAt: new Date() })
     .where(eq(users.id, userId));
+}
+
+/**
+ * The user's current session version, or null when the account no longer
+ * exists. Session JWTs issued under an older version are rejected.
+ */
+export async function getSessionVersion(userId: string): Promise<number | null> {
+  const [row] = await db
+    .select({ sessionVersion: users.sessionVersion })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row ? row.sessionVersion : null;
+}
+
+/** Invalidate every session the user has. Returns the new version. */
+export async function bumpSessionVersion(userId: string): Promise<number> {
+  const [row] = await db
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1`, updatedAt: new Date() })
+    .where(eq(users.id, userId))
+    .returning({ sessionVersion: users.sessionVersion });
+  return row.sessionVersion;
+}
+
+export async function updateEmail(userId: string, email: string): Promise<void> {
+  await db
+    .update(users)
+    .set({ email: email.toLowerCase(), emailVerified: true, updatedAt: new Date() })
+    .where(eq(users.id, userId));
+}
+
+/**
+ * Delete the user row. Every user-owned table references users.id with
+ * ON DELETE CASCADE, so this removes the profile, contracts, claims, match
+ * state, tasks, generated documents and account tokens in one statement.
+ */
+export async function deleteUser(userId: string): Promise<void> {
+  await db.delete(users).where(eq(users.id, userId));
 }

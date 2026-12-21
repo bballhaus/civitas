@@ -40,3 +40,16 @@ export async function registerEmail(email: string, username: string): Promise<vo
   cachedIndex = index;
   cacheTimestamp = Date.now();
 }
+
+/**
+ * Remove an email → username mapping, if one exists.
+ */
+export async function unregisterEmail(email: string): Promise<void> {
+  const index = await loadIndex();
+  const key = email.toLowerCase();
+  if (!(key in index)) return;
+  delete index[key];
+  await putObjectJSON(INDEX_KEY, index);
+  cachedIndex = index;
+  cacheTimestamp = Date.now();
+}
