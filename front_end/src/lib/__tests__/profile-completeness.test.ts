@@ -72,3 +72,16 @@ test("a whitespace-only company name counts as missing", () => {
   assert.deepEqual(missing.map((m) => m.key), ["companyName"]);
   assert.equal(missing[0].section, "identity");
 });
+
+test("each item's gain is the real change in the displayed score", () => {
+  // Missing only a license and a certification: 85 of 105, shown as 81%.
+  const p = { ...full, licenses: [], certifications: [] };
+  assert.equal(computeCompletenessScore(p), 81);
+  // Either one is worth 9.52 points, but adding it shows 90%, not 91%.
+  assert.equal(computeCompletenessScore({ ...p, licenses: [{}] }), 90);
+  for (const m of missingCompletenessItems(p)) assert.equal(m.gain, 9);
+
+  // Holds for every item from an empty profile too, and is never zero.
+  for (const m of missingCompletenessItems(empty)) assert.ok(m.gain >= 1);
+  assert.equal(completenessItems(full).every((i) => i.gain === 0), true);
+});

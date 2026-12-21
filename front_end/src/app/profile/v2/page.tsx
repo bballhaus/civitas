@@ -941,7 +941,7 @@ function ProfileStrengthCard({
                   <span className="text-amber-600 mr-1.5">○</span>
                   {m.label}
                   <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                    {" "}· +{Math.max(1, Math.round(m.points))}%
+                    {" "}· +{m.gain}%
                   </span>
                 </span>
                 <a
