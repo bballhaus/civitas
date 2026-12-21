@@ -11,6 +11,7 @@
 //
 // Usage: npm run rfp:apply-tag-critique
 
+import { withOfficialNaics } from "../src/lib/official-naics";
 import "dotenv/config";
 import { readFileSync, existsSync } from "fs";
 import { eq } from "drizzle-orm";
@@ -40,7 +41,9 @@ async function main() {
 
   let written = 0;
   for (const c of disagreed) {
-    const newCodes = [c.suggested_primary, ...c.suggested_secondary];
+    const [row] = await db.select({ raw: rfpCache.raw }).from(rfpCache).where(eq(rfpCache.id, c.id));
+    if (!row) continue;
+    const newCodes = withOfficialNaics(row.raw, [c.suggested_primary, ...c.suggested_secondary]);
     await db.update(rfpCache).set({ naicsCodes: newCodes }).where(eq(rfpCache.id, c.id));
     written += 1;
   }

@@ -125,8 +125,8 @@ def _format_sam_agency(item: dict[str, Any]) -> str:
     return "U.S. Federal Government"
 
 
-def _format_sam_location(item: dict[str, Any], default_state: str = "CA") -> str:
-    """Extract 'City, ST' from placeOfPerformance, falling back to officeAddress."""
+def _sam_work_location(item: dict[str, Any]) -> Optional[str]:
+    """Official place of performance ('City, ST' or the state), if stated."""
     pop = item.get("placeOfPerformance") or {}
     if isinstance(pop, dict):
         city_obj = pop.get("city")
@@ -141,6 +141,14 @@ def _format_sam_location(item: dict[str, Any], default_state: str = "CA") -> str
             return f"{city.title() if city.isupper() else city}, {state.upper()}"
         if state:
             return "California" if state.upper() == "CA" else state.upper()
+    return None
+
+
+def _format_sam_location(item: dict[str, Any], default_state: str = "CA") -> str:
+    """Best location hint: place of performance, else the issuing office."""
+    work_location = _sam_work_location(item)
+    if work_location:
+        return work_location
 
     office = item.get("officeAddress") or {}
     if isinstance(office, dict):
@@ -191,8 +199,8 @@ def _extract_sam_naics(item: dict[str, Any]) -> list[str]:
     return codes
 
 
-def _extract_sam_set_asides(item: dict[str, Any]) -> list[str]:
-    set_asides: list[str] = []
+def _extract_sam_set_asides(item: dict[str, Any]) -> Optional[list[str]]:
+    """Official set-aside labels. [] = explicitly unrestricted, None = not stated."""
     desc = str(
         item.get("typeOfSetAsideDescription")
         or item.get("setAside")
@@ -204,11 +212,17 @@ def _extract_sam_set_asides(item: dict[str, Any]) -> list[str]:
         or ""
     ).strip().upper()
 
-    if desc and desc.lower() not in ("none", "n/a", "null") and "no set aside" not in desc.lower():
-        set_asides.append(desc)
-    elif code and code not in ("NONE", "N/A"):
-        set_asides.append(_SET_ASIDE_CODE_LABELS.get(code, code))
-    return set_asides
+    if desc.lower() in ("n/a", "null"):
+        desc = ""
+    if desc.lower() == "none" or re.search(r"no set[\s-]?aside", desc, re.IGNORECASE):
+        return []
+    if desc:
+        return [desc]
+    if code == "NONE":
+        return []
+    if code and code != "N/A":
+        return [_SET_ASIDE_CODE_LABELS.get(code, code)]
+    return None
 
 
 def _extract_sam_procurement_type(item: dict[str, Any]) -> str:
@@ -369,6 +383,7 @@ class SAMGovScraper(BaseScraper):
 
         agency = _format_sam_agency(item)
         location = _format_sam_location(item, default_state=self._state)
+        work_location = _sam_work_location(item)
         contact = _extract_sam_contact(item)
         naics_codes = _extract_sam_naics(item)
         set_aside_types = _extract_sam_set_asides(item)
@@ -398,8 +413,10 @@ class SAMGovScraper(BaseScraper):
         if sol_num:
             desc_parts.append(f"Solicitation Number: {sol_num}")
         desc_parts.append(f"Issuing Agency: {agency}")
-        if location:
-            desc_parts.append(f"Place of Performance: {location}")
+        if work_location:
+            desc_parts.append(f"Place of Performance: {work_location}")
+        elif location:
+            desc_parts.append(f"Issuing Office Location: {location}")
         if naics_codes:
             desc_parts.append(f"NAICS: {', '.join(naics_codes)}")
         if psc:
@@ -433,6 +450,7 @@ class SAMGovScraper(BaseScraper):
                 "set_aside_types": set_aside_types,
                 "classification_code": psc,
                 "location_hint": location,
+                "work_location": work_location,
                 "active": item.get("active"),
                 "description_url": raw_desc if raw_desc.startswith("https://") else None,
             },

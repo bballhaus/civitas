@@ -35,8 +35,8 @@ async function main() {
       .map((value) => ({ userId, value })));
   await db.insert(t.licenses).values(["A", "B", "DIR"].map((licenseClass) => ({ userId, licenseClass })));
   await db.insert(t.certifications).values([
-    { userId, canonicalId: "sb", displayName: "Small Business (SB)", kind: "soft" },
-    { userId, canonicalId: "dbe", displayName: "Disadvantaged Business Enterprise (DBE)", kind: "soft" },
+    { userId, canonicalId: "sb", displayName: "Small Business (SB)", kind: "hard" },
+    { userId, canonicalId: "dbe", displayName: "Disadvantaged Business Enterprise (DBE)", kind: "hard" },
   ]);
   await db.insert(t.workAreas).values(
     ["Sacramento", "Santa Clara", "Alameda", "San Joaquin", "Stanislaus", "Fresno"]

@@ -14,6 +14,7 @@
 // When Sonnet disagrees we ALSO null out `embedding` so the next embed
 // sweep recomputes against the corrected NAICS titles.
 
+import { withOfficialNaics } from "@/lib/official-naics";
 import Anthropic from "@anthropic-ai/sdk";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
@@ -215,6 +216,7 @@ export async function critiqueUncritiquedRfps(
     };
   });
 
+  const rawById = new Map(rows.map((r) => [r.id, r.raw]));
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const batches: CritiqueInput[][] = [];
   for (let i = 0; i < inputs.length; i += RFPS_PER_BATCH) {
@@ -243,7 +245,10 @@ export async function critiqueUncritiquedRfps(
         audited += 1;
         const item = batch[i];
         const originalCodes = [item.original_primary, ...item.original_secondary];
-        const newCodes = [r.suggested_primary, ...r.suggested_secondary];
+        const newCodes = withOfficialNaics(rawById.get(item.id), [
+          r.suggested_primary,
+          ...r.suggested_secondary,
+        ]);
         const tagsChanged =
           !r.agree &&
           (originalCodes.length !== newCodes.length ||

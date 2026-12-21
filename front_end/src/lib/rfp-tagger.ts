@@ -22,6 +22,7 @@
 //   - tagAllRfps({ force, limit }): used by the `npm run rfp:tag-naics`
 //     CLI for backfills.
 
+import { withOfficialNaics } from "@/lib/official-naics";
 import Anthropic from "@anthropic-ai/sdk";
 import { eq, sql, or, isNull } from "drizzle-orm";
 import { db } from "@/db/client";
@@ -151,8 +152,8 @@ async function tagBatch(
   }
 }
 
-async function persistTagging(rfpId: string, tagging: RfpTagging) {
-  const codes = [tagging.primary_naics, ...tagging.secondary_naics];
+async function persistTagging(rfpId: string, raw: unknown, tagging: RfpTagging) {
+  const codes = withOfficialNaics(raw, [tagging.primary_naics, ...tagging.secondary_naics]);
   await db
     .update(rfpCache)
     .set({
@@ -212,6 +213,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   }
 
   const inputs = toInputs(rows);
+  const rawById = new Map(rows.map((r) => [r.id, r.raw]));
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
 
   const batches: RfpInput[][] = [];
@@ -235,7 +237,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
       for (let i = 0; i < batch.length; i++) {
         const t = results[i];
         if (!t) continue;
-        await persistTagging(batch[i].id, t);
+        await persistTagging(batch[i].id, rawById.get(batch[i].id), t);
         tagged += 1;
         if (t.confidence === "low") confLow += 1;
       }

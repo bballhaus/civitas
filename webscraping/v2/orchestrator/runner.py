@@ -524,7 +524,9 @@ def _is_enrichment_healthy(prior: EnrichedEvent) -> bool:
     summary = (rollup.get("summary") or "").strip() if rollup else ""
     if not summary or summary == "Unknown":
         return False
-    if prior.naics_codes or prior.deliverables or prior.licenses_required:
+    # Codes the agency published say nothing about whether extraction worked.
+    extracted_naics = set(prior.naics_codes) - set(prior.official_naics_codes)
+    if extracted_naics or prior.deliverables or prior.licenses_required:
         return True
     kd = prior.key_dates
     if kd is not None:
@@ -541,13 +543,17 @@ def _attachment_urls_unchanged(prior: EnrichedEvent, raw: RawScrapedEvent) -> bo
 def _extraction_from_prior(prior: EnrichedEvent) -> AttachmentExtraction:
     rollup = prior.attachment_rollup if isinstance(prior.attachment_rollup, dict) else {}
     return AttachmentExtraction(
-        naics_codes=list(prior.naics_codes),
+        # Official facts come fresh from each scrape; carrying the old ones
+        # forward would keep a restriction the agency has since dropped.
+        naics_codes=[c for c in prior.naics_codes if c not in prior.official_naics_codes],
         certifications_required=list(prior.certifications),
         licenses_required=list(prior.licenses_required),
         incumbent_vendor=prior.incumbent_vendor,
         incumbent_contract_end=prior.incumbent_contract_end,
         clearances_required=list(prior.clearances_required),
-        set_aside_types=list(prior.set_aside_types),
+        set_aside_types=[
+            s for s in prior.set_aside_types if s not in (prior.official_set_asides or [])
+        ],
         capabilities_required=[],
         contract_value_estimate=(
             prior.estimated_value if prior.estimated_value and prior.estimated_value != "TBD" else None
@@ -593,6 +599,7 @@ def _enrich_or_carry_forward(
         prior = existing.get(eid)
         source_unchanged = (
             _attachment_urls_unchanged(prior, event)
+            and prior.official_set_asides == event.raw_metadata.get("set_aside_types")
             and (
                 has_pdfs
                 or (prior.description or "").strip() == (event.description or "").strip()
