@@ -2782,3 +2782,77 @@ class TestMergeExtractionNulls:
         assert result.key_requirements_summary == "Unknown"
         assert result.licenses_required == ["CSLB Class A"]
         assert result.certifications_required == []
+
+
+class TestSAMGovOfficialFacts:
+    """What SAM.gov states must win over what the LLM or an old scrape says."""
+
+    ITEM = {
+        "noticeId": "n1",
+        "title": "Industry Day in San Francisco, CA",
+        "naicsCode": "237310",
+        "placeOfPerformance": {"city": {"name": "FRESNO"}, "state": {"code": "CA"}},
+        "resourceLinks": ["https://sam.gov/files/1/download"],
+    }
+
+    def _raw(self, **overrides):
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper, get_sam_gov_site_configs
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        return SAMGovScraper(cfg, api_key="test-key")._build_event({**self.ITEM, **overrides})
+
+    def _extraction(self, **overrides):
+        from webscraping.v2.models import AttachmentExtraction
+        return AttachmentExtraction(**{
+            "naics_codes": ["238210"],
+            "location_details": ["San Francisco, CA"],
+            "set_aside_types": ["DBE"],
+            "deliverables": ["Paving"],
+            "key_requirements_summary": "Pave a road.",
+            **overrides,
+        })
+
+    def test_place_of_performance_beats_title_and_extraction(self):
+        assert normalize_event(self._raw()).location == "Fresno, CA"
+        assert normalize_event(self._raw(), self._extraction()).location == "Fresno, CA"
+
+    def test_issuing_office_is_not_called_the_place_of_performance(self):
+        raw = self._raw(
+            placeOfPerformance=None, officeAddress={"city": "SACRAMENTO", "state": "CA"}
+        )
+        assert "Place of Performance" not in raw.description
+        assert normalize_event(raw, self._extraction()).location == "San Francisco, CA"
+
+    def test_official_naics_stays_first(self):
+        event = normalize_event(self._raw(), self._extraction())
+        assert event.naics_codes == ["237310", "238210"]
+        assert event.official_naics_codes == ["237310"]
+
+    @pytest.mark.parametrize("fields,expected", [
+        ({"typeOfSetAsideDescription": "No Set aside used"}, []),
+        ({"typeOfSetAside": "NONE"}, []),
+        ({"typeOfSetAside": "WOSB"}, ["WOSB Set-Aside"]),
+        ({}, ["DBE"]),  # not stated, so the PDFs decide
+    ])
+    def test_stated_set_aside_settles_it(self, fields, expected):
+        assert normalize_event(self._raw(**fields), self._extraction()).set_aside_types == expected
+
+    def test_dropped_facts_are_not_carried_forward(self):
+        from webscraping.v2.orchestrator.runner import _extraction_from_prior
+        prior = normalize_event(self._raw(typeOfSetAside="WOSB"), self._extraction())
+        now = self._raw(naicsCode="236220")
+        event = normalize_event(now, _extraction_from_prior(prior))
+        assert event.set_aside_types == []
+        assert event.naics_codes == ["236220", "238210"]
+
+    def test_changed_set_aside_forces_reenrichment(self, monkeypatch):
+        from webscraping.v2.orchestrator import runner
+        prior = normalize_event(self._raw(typeOfSetAside="WOSB"), self._extraction())
+        monkeypatch.setattr(runner, "load_existing_manifest", lambda *a: {prior.id: prior})
+        calls = []
+        monkeypatch.setattr(
+            runner, "enrich_event", lambda e: calls.append(e) or self._extraction()
+        )
+        runner._enrich_or_carry_forward([self._raw(typeOfSetAside="WOSB")], "sam_gov_ca", None)
+        assert calls == []
+        runner._enrich_or_carry_forward([self._raw()], "sam_gov_ca", None)
+        assert len(calls) == 1

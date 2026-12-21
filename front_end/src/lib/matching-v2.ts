@@ -222,7 +222,10 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
     const heldHard = new Set(
       profile.certifications.filter((c) => c.kind === "hard").map((c) => c.canonicalId),
     );
+    // Onboarding stores DIR public works registration as a license.
+    if (profile.licenses.some((l) => l.licenseClass.toUpperCase() === "DIR")) heldHard.add("dir");
     const missingHard = rfp.certificationsRequired
+      .filter((req) => !isBidPaperwork(req))
       .map((req) => canonicalizeCert(req))
       .filter((c): c is string => !!c)
       .filter((c) => !heldHard.has(c));
@@ -235,10 +238,9 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // at least one of the lockouts to be eligible as prime.
   if (rfp.setAsideLockout && rfp.setAsideLockout.length > 0) {
     const held = new Set(profile.certifications.map((c) => c.canonicalId));
-    const allowed = rfp.setAsideLockout
-      .map((s) => canonicalizeCert(s))
-      .filter((c): c is string => !!c);
-    const qualifies = allowed.some((c) => held.has(c));
+    const qualifies = rfp.setAsideLockout.some(
+      (s) => isPartialSetAside(s) || setAsideQualifiers(s).some((c) => held.has(c)),
+    );
     if (!qualifies) {
       failures.push(`Restricted to set-aside: ${rfp.setAsideLockout.join(", ")}`);
     }
@@ -296,12 +298,47 @@ function normalizeLicenseClass(s: string): string | null {
 
 // Tiny inline canonicalizer for set-aside / hard-cert names. Matches the
 // canonical_id strings used in onboarding-data.ts.
+// Only part of the work is reserved, so anyone can bid on the rest.
+function isPartialSetAside(label: string): boolean {
+  return /\bpartial\b/i.test(label);
+}
+
+// Which certifications qualify a vendor for a set-aside. SAM.gov labels look like
+// "Service-Disabled Veteran-Owned Small Business (SDVOSB) Set-Aside (FAR 19.14)",
+// so test the narrow programs before plain small business.
+function setAsideQualifiers(label: string): string[] {
+  if (/EDWOSB|economically disadvantaged (women|woman)/i.test(label)) return ["edwosb"];
+  if (/WOSB|(women|woman)-owned small business/i.test(label)) return ["wosb", "edwosb"];
+  if (/SDVOSB|service-disabled veteran/i.test(label)) return ["sdvosb"];
+  if (/VOSB|veteran-owned small business/i.test(label)) return ["vosb", "sdvosb"];
+  if (/\b8\s?\(?a\b/i.test(label)) return ["8a"];
+  if (/HUBZone/i.test(label)) return ["hubzone"];
+  // Every federal program above also requires being a small business.
+  if (/total small business|small business set-aside/i.test(label)) {
+    return ["sb", "8a", "hubzone", "sdvosb", "vosb", "wosb", "edwosb"];
+  }
+  const cert = canonicalizeCert(label);
+  return cert ? [cert] : [];
+}
+
+// Forms a bidder signs and submits with the bid. PDF extraction reports them as
+// "certifications", but nobody holds them ahead of time, so they can't be missing.
+function isBidPaperwork(req: string): boolean {
+  return /\blobbying\b|\bdebarment\b|non-?collusion|drug-?free workplace|affirmative action|equal employment/i.test(req);
+}
+
 function canonicalizeCert(s: string): string | null {
-  const norm = s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  // Any of the ways an RFP spells out DIR contractor registration.
+  if (/\bDIR\b|department of industrial relations/i.test(s)) return "dir";
+  // "DBE (Disadvantaged Business Enterprise)" → "DBE"
+  const norm = s.replace(/\s+\([^)]{2,}\)/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
   // A few well-known aliases. Add as the catalog grows.
   const aliases: Record<string, string> = {
     small_business: "sb",
     small_business_sb: "sb",
+    sbe: "sb",
+    small_business_enterprise: "sb",
+    small_and_micro_business_certification: "sb",
     disabled_veteran_business_enterprise: "dvbe",
     woman_owned_business: "wbe",
     minority_owned_business: "mbe",

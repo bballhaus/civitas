@@ -329,8 +329,12 @@ def normalize_event(
     capabilities: list[str] = []
 
     # Location: prefer extraction data, fall back to text inference
+    # An official place of performance beats both, unless it only names the state.
     location = "California"
-    if extraction and extraction.location_details:
+    work_location = raw.raw_metadata.get("work_location")
+    if work_location and "," in work_location:
+        location = work_location
+    elif extraction and extraction.location_details:
         location = extraction.location_details[0]
     else:
         location = extract_location(raw.title, raw.description, raw.issuing_agency)
@@ -373,14 +377,22 @@ def normalize_event(
         )
 
     # Merge authoritative source-provided NAICS / set-asides (e.g. SAM.gov) with LLM extraction
+    official_naics = [str(c).strip() for c in raw.raw_metadata.get("naics_codes") or []]
     naics_codes: list[str] = []
-    for code in (raw.raw_metadata.get("naics_codes") or []) + (extraction.naics_codes if extraction else []):
+    for code in official_naics + (extraction.naics_codes if extraction else []):
         c = str(code).strip()
         if c and c not in naics_codes:
             naics_codes.append(c)
 
+    # When the agency states the set-aside (or that there is none), that settles
+    # it. PDFs often mention set-aside programs that don't restrict this bid.
+    official_set_asides = raw.raw_metadata.get("set_aside_types")
     set_aside_types: list[str] = []
-    for sa in (raw.raw_metadata.get("set_aside_types") or []) + (extraction.set_aside_types if extraction else []):
+    for sa in (
+        official_set_asides
+        if official_set_asides is not None
+        else (extraction.set_aside_types if extraction else [])
+    ):
         s = str(sa).strip()
         if s and s not in set_aside_types:
             set_aside_types.append(s)
@@ -399,6 +411,8 @@ def normalize_event(
         industry=industry,
         procurement_type=raw.procurement_type,
         naics_codes=naics_codes,
+        official_naics_codes=official_naics,
+        official_set_asides=official_set_asides,
         capabilities=capabilities,
         certifications=extraction.certifications_required if extraction else [],
         licenses_required=extraction.licenses_required if extraction else [],

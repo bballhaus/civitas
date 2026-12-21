@@ -423,3 +423,69 @@ test("outcomeForStatus maps pipeline statuses to labels", () => {
   assert.equal(outcomeForStatus("no_bid"), "no_bid");
   assert.equal(outcomeForStatus(null), "status_cleared");
 });
+
+// ---------------------------------------------------------------------------
+// Certification gate against PDF-extracted wording
+// ---------------------------------------------------------------------------
+
+type Cert = FullProfile["certifications"][number];
+type License = FullProfile["licenses"][number];
+const cert = (canonicalId: string) => ({ canonicalId, displayName: canonicalId, kind: "hard" }) as Cert;
+const license = (licenseClass: string) => ({ licenseClass }) as License;
+
+test("a DIR license satisfies a DIR registration requirement", () => {
+  for (const wording of ["DIR Registration", "DIR Public Works Contractor Registration"]) {
+    const rfp = makeRfp({ certificationsRequired: [wording] });
+    assert.equal(matchV2(makeProfile({ licenses: [license("DIR")] }), rfp).primeEligible, true);
+    assert.equal(matchV2(makeProfile(), rfp).primeEligible, false);
+  }
+});
+
+test("forms signed with the bid are not missing certifications", () => {
+  const rfp = makeRfp({
+    certificationsRequired: [
+      "Federal Lobbying Certification (44 C.F.R. Part 18)",
+      "Debarment and Suspension Certification",
+      "Non-Collusion Affidavit",
+    ],
+  });
+  assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
+});
+
+test("spelled-out certifications match the ones the vendor holds", () => {
+  const cases: [string, string][] = [
+    ["DBE (Disadvantaged Business Enterprise)", "dbe"],
+    ["Small and Micro Business Certification (State of California)", "sb"],
+    ["8(a)", "8a"],
+  ];
+  for (const [wording, id] of cases) {
+    const rfp = makeRfp({ certificationsRequired: [wording] });
+    assert.equal(matchV2(makeProfile({ certifications: [cert(id)] }), rfp).primeEligible, true, wording);
+    assert.equal(matchV2(makeProfile(), rfp).primeEligible, false, wording);
+  }
+});
+
+test("SAM.gov set-aside labels accept the vendors they're meant for", () => {
+  // [label, certifications that qualify, ones that don't]
+  const cases: [string, string[], string[]][] = [
+    ["Total Small Business Set-Aside (FAR 19.5)", ["sb", "wosb"], ["mbe"]],
+    ["8(a) Set-Aside (FAR 19.8)", ["8a"], ["sb"]],
+    ["8(a) Sole Source", ["8a"], ["sb"]],
+    ["Historically Underutilized Business (HUBZone) Set-Aside (FAR 19.13)", ["hubzone"], ["sb"]],
+    ["Service-Disabled Veteran-Owned Small Business (SDVOSB) Set-Aside (FAR 19.14)", ["sdvosb"], ["sb"]],
+    ["Women-Owned Small Business (WOSB) Program Set-Aside (FAR 19.15)", ["wosb"], ["sb"]],
+    ["Economically Disadvantaged WOSB (EDWOSB) Program Set-Aside (FAR 19.15)", [], ["wosb"]],
+  ];
+  for (const [label, qualify, dont] of cases) {
+    const rfp = makeRfp({ setAsideLockout: [label] });
+    const eligible = (id: string) =>
+      matchV2(makeProfile({ certifications: [cert(id)] }), rfp).primeEligible;
+    for (const id of qualify) assert.equal(eligible(id), true, `${id} should qualify: ${label}`);
+    for (const id of dont) assert.equal(eligible(id), false, `${id} should not qualify: ${label}`);
+  }
+});
+
+test("a partial set-aside leaves the rest open to anyone", () => {
+  const rfp = makeRfp({ setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] });
+  assert.equal(matchV2(makeProfile(), rfp).primeEligible, true);
+});

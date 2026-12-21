@@ -39,3 +39,11 @@ test("a file that wasn't mirrored is still listed beside mirrored ones", () => {
   );
   assert.deepEqual(links.map((l) => l.label), ["Notice.pdf", "Bid Plans.pdf"]);
 });
+
+test("files whose URLs have no name are all listed", () => {
+  const links = buildAttachmentLinks({
+    attachmentUrls: ["https://sam.gov/files/1/download", "https://sam.gov/files/2/download"],
+    eventUrl: null,
+  });
+  assert.deepEqual(links.map((l) => l.label), ["Attachment 1", "Attachment 2"]);
+});

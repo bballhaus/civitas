@@ -249,6 +249,10 @@ class EnrichedEvent(BaseModel):
 
     # Matching fields
     naics_codes: list[str] = Field(default_factory=list)
+    # What the agency itself published, kept apart from LLM guesses so the
+    # guesses can't replace it. set-asides: None = not stated, [] = unrestricted.
+    official_naics_codes: list[str] = Field(default_factory=list)
+    official_set_asides: Optional[list[str]] = None
     capabilities: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(
         default_factory=list,

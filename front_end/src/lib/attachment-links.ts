@@ -53,7 +53,7 @@ export function buildAttachmentLinks(
     viaPortal: false,
   }));
   // Files we couldn't mirror (too big, mirroring off) still need a way in.
-  const seen = new Set(links.map((l) => l.label.toLowerCase()));
+  const mirrored = new Set(links.map((l) => l.label.toLowerCase()));
   (rfp.attachmentUrls ?? []).forEach((url, i) => {
     if (!url || url.startsWith("planetbids://")) return;
     let label = "";
@@ -61,9 +61,10 @@ export function buildAttachmentLinks(
       const last = new URL(url).pathname.split("/").filter(Boolean).pop();
       if (last) label = attachmentLabel(decodeURIComponent(last));
     } catch {}
+    // SAM.gov file URLs all end in "/download".
+    if (label.toLowerCase() === "download") label = "";
     label ||= `Attachment ${i + 1}`;
-    if (seen.has(label.toLowerCase())) return;
-    seen.add(label.toLowerCase());
+    if (mirrored.has(label.toLowerCase())) return;
     const openable = isOpenableSourceUrl(url, now);
     const href = openable ? url : rfp.eventUrl;
     if (href) links.push({ href, label, key: `src-${i}`, viaPortal: !openable });
