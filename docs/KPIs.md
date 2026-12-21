@@ -69,9 +69,11 @@ joins together in the per-user summary.
 | 5 | `onboarding_completed` | `POST /api/onboarding/state/` when the user clicks Finish | — | `funnel_onboarded_at` |
 
 `signup_verification_sent` payload carries `{ emailSent: boolean }` —
-`false` indicates `CIVITAS_FROM_EMAIL` was unset and the email helper
-fell back to console logging (no Resend call). Use this to catch
-env-var drift between Vercel scopes.
+`false` means Resend rejected the send, or `RESEND_API_KEY` /
+`CIVITAS_FROM_EMAIL` was unset outside development. Use this to catch
+env-var drift between Vercel scopes. Re-sends from
+`POST /api/auth/resend-verification` fire the same event with
+`resend: true`, so the counter can exceed the number of signups.
 
 **Bypass flag**: when env var `SKIP_EMAIL_VERIFICATION=true` is set
 on the signup route, the email step is skipped entirely. The signup

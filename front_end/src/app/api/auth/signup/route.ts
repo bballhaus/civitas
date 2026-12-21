@@ -157,8 +157,8 @@ export async function POST(request: Request) {
       ip: request.headers.get("x-forwarded-for") || undefined,
     });
     // KPI funnel stage 2: SES called (success-or-fallback) and pending row
-    // exists. `emailSent=false` means CIVITAS_FROM_EMAIL wasn't set so the
-    // helper logged to console — still record the event so we can see the
+    // exists. `emailSent=false` means Resend rejected the send or its env vars
+    // are missing in production — still record the event so we can see the
     // gap between sends and SES-actual-delivery downstream.
     void recordEvent(username, "signup_verification_sent", { emailSent });
 

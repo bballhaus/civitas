@@ -80,6 +80,17 @@ export async function getPendingUserByUsername(
   return row ?? null;
 }
 
+/** Restart a pending signup's expiry, e.g. when its email is re-sent. */
+export async function extendPendingUserExpiry(
+  id: PendingUser["id"],
+  expiresAt: Date,
+): Promise<void> {
+  await db
+    .update(pendingUsers)
+    .set({ expiresAt })
+    .where(eq(pendingUsers.id, id));
+}
+
 /**
  * Promote a pending user to a real user. Runs in a transaction:
  *   - Insert into `users` + empty `profiles`

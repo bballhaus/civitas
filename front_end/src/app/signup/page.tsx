@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { setCachedUser, clearCachedUser } from "@/lib/api";
 import { clearCachedEvents } from "@/lib/events-cache";
 import { MeshBackground } from "@/components/MeshBackground";
+import { VerifyEmailNotice } from "@/components/VerifyEmailNotice";
 
 const PASSWORD_RULES = [
   { key: "length", label: "At least 8 characters", test: (p: string) => p.length >= 8 },
@@ -21,7 +22,10 @@ export default function SignupPage() {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [pending, setPending] = useState<{
+    email: string;
+    emailSent: boolean;
+  } | null>(null);
 
   const passwordChecks = useMemo(
     () => PASSWORD_RULES.map((r) => ({ ...r, passed: r.test(password) })),
@@ -72,7 +76,10 @@ export default function SignupPage() {
         router.push("/onboarding");
         return;
       }
-      setPendingEmail(data.email || email);
+      setPending({
+        email: data.email || email,
+        emailSent: data.emailSent !== false,
+      });
     } catch (err) {
       if (err instanceof TypeError && err.message.includes("fetch")) {
         setError(
@@ -86,31 +93,16 @@ export default function SignupPage() {
     }
   };
 
-  if (pendingEmail) {
+  if (pending) {
     return (
       <div className="min-h-screen relative overflow-hidden bg-[#f5f9ff] flex items-center justify-center p-4">
         <MeshBackground />
         <div className="relative w-full max-w-md">
-          <div className="bg-white rounded-xl shadow-lg border border-slate-200 p-8">
-            <h1 className="text-2xl font-semibold text-slate-800 mb-2">
-              Check your inbox
-            </h1>
-            <p className="text-slate-600 text-sm mb-4">
-              We sent a verification link to{" "}
-              <span className="font-medium text-slate-800">{pendingEmail}</span>.
-              Click it to activate your account.
-            </p>
-            <p className="text-slate-500 text-xs mb-6">
-              The link expires in 24 hours. If you don&apos;t see the email, check
-              your spam folder.
-            </p>
-            <Link
-              href="/login"
-              className="block w-full py-2.5 px-4 bg-[#3C89C6] text-white font-medium rounded-lg text-center hover:bg-[#2d6da3] transition-colors"
-            >
-              Back to sign in
-            </Link>
-          </div>
+          <VerifyEmailNotice
+            email={pending.email}
+            initiallySent={pending.emailSent}
+            onChangeEmail={() => setPending(null)}
+          />
         </div>
       </div>
     );

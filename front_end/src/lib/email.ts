@@ -10,6 +10,7 @@
  * In dev without RESEND_API_KEY or CIVITAS_FROM_EMAIL, sendEmail logs
  * the message instead of dispatching it and returns true so the calling
  * flow (signup, password reset, daily digest) continues to work locally.
+ * Outside dev the same misconfiguration returns false.
  */
 import { Resend } from "resend";
 
@@ -32,7 +33,8 @@ export async function sendEmail(params: EmailParams): Promise<boolean> {
       `[Email] RESEND_API_KEY or CIVITAS_FROM_EMAIL not set. Would send to ${params.to}: ${params.subject}`,
     );
     if (isDev) console.log(`[Email] Body: ${params.textBody}`);
-    return true;
+    // Outside dev nothing was delivered, so callers must not report success.
+    return isDev;
   }
 
   const { data, error } = await resend.emails.send({

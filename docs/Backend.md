@@ -209,6 +209,7 @@ columns added since the original spec:
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | POST | `/api/auth/signup/` | No | Write `pending_users`, send verification email |
+| POST | `/api/auth/resend-verification/` | No | Re-send the link for a pending signup |
 | GET | `/api/auth/verify-email/` | Token | Promote `pending_users` → `users`, set JWT cookie |
 | POST | `/api/auth/login/` | No | Authenticate, set JWT cookie |
 | POST | `/api/auth/logout/` | Cookie | Clear JWT cookie |

@@ -73,6 +73,10 @@ Full forgot-password flow with token-based reset:
 - **Development:** Auto-verified when `NODE_ENV=development` and
   `RESEND_API_KEY` / `CIVITAS_FROM_EMAIL` are unset (the helper logs
   the would-be message and returns success).
+- **Resend:** `POST /api/auth/resend-verification/` re-sends the same
+  link and restarts its 24-hour expiry. Limited to 5 per IP and 3 per
+  email every 15 minutes (in memory, so per server instance). Unknown
+  addresses get the same success response.
 - **Test cohort bypass:** `SKIP_EMAIL_VERIFICATION=true` on the signup
   route creates the user immediately and short-circuits the verification
   step.
@@ -244,8 +248,10 @@ outbound mail goes through SES. See [Retired Features](Retired-Features).
 ### Graceful Fallback
 
 If `RESEND_API_KEY` or `CIVITAS_FROM_EMAIL` is unset, `lib/email.ts`
-logs the message to the console and returns success so
-signup / reset / daily-roundup flows continue to work locally.
+logs the message to the console. In development it returns success so
+signup / reset / daily-roundup flows continue to work locally; anywhere
+else it returns failure, and the signup page tells the user the email
+did not go out.
 
 ## Security Event Logging
 
