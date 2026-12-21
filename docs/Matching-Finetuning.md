@@ -1,8 +1,23 @@
 # Matching Algorithm Fine-Tuning Plan
 
-Companion to [Architecture-v2.md](Architecture-v2.md) and [Matching-Values.md](Matching-Values.md). This is the working spec for replacing the hand-picked dimension weights in v2 with empirically learned ones, using a feedback loop driven by user application behavior and (secondarily) scraped bid history. Edit freely.
+Companion to [Architecture-v2.md](Architecture-v2.md), [Matching-Algorithm-v2](Matching-Algorithm-v2) and [Matching-Values.md](Matching-Values.md). This is the working spec for replacing the hand-picked dimension weights in v2 with empirically learned ones, using a feedback loop driven by user application behavior and (secondarily) scraped bid history. Edit freely.
 
-**Status (2026-12-21):** the logging in § 3.1 and § 3.2 is implemented (see § 3.0). Everything else, including training, evaluation, learned weights and the exploration slot, is not.
+**Status (2026-12-21).** Part of this plan is built. The sections marked "What is implemented" (§ 3.0, § 4.0) and the first half of § 5.3 describe the code; everything else is the original design, kept for the reasoning behind it.
+
+| Piece | State | Where |
+|---|---|---|
+| Impression and outcome logging | Built, live | § 3.0. [match-learning-log.ts](../front_end/src/lib/match-learning-log.ts), [impression-tracker.ts](../front_end/src/lib/impression-tracker.ts), `POST /api/match/impressions`, migrations `0012` and `0013` |
+| Weight model (Bayesian choice model) | Built | § 4.0. [match-weight-model.ts](../front_end/src/lib/match-weight-model.ts) |
+| Training script | Built, run by hand | § 4.0. `npm run weights:train` ([train-match-weights.ts](../front_end/scripts/train-match-weights.ts)) |
+| Simulation of how much data is needed | Built | § 4.0. `npm run weights:simulate` ([simulate-match-learning.ts](../front_end/scripts/simulate-match-learning.ts)) |
+| Stored posterior | Built | `match_weight_posteriors`, read and written by [match-weight-posterior.ts](../front_end/src/lib/match-weight-posterior.ts) |
+| Exploration slot | Built, switched off | § 5.3. [match-exploration.ts](../front_end/src/lib/match-exploration.ts); `matching.exploreEvery` is 0 |
+| Learned weights in displayed scores | **Not built.** Scores use the hand-tuned `WEIGHTS` until someone edits them | § 4.0 |
+| Scheduled training, canary rollout, promotion gates | Not built | § 7, § 8 |
+| NDCG / recall / calibration / per-cohort metrics | Not built. The training report compares held-out log loss and top-pick rate only | § 8 |
+| Scraped bid labels | Not built | § 3.3, § 6.2 |
+| Personalization, cold-start bootstrap | Not built | § 4.3, § 9 |
+| `dismissed` action, `expired` sweep | Not built. `expired` can be derived (§ 3.0) | § 3.2 |
 
 ---
 
@@ -25,11 +40,13 @@ Companion to [Architecture-v2.md](Architecture-v2.md) and [Matching-Values.md](M
 Operationally, "pursue" is a 3-tier label, in order of strength:
 - **Strong positive** — `rfp_id ∈ applied_rfp_ids` (user committed)
 - **Medium positive** — `rfp_id ∈ in_progress_rfp_ids` (user started but hasn't committed)
-- **Explicit positive** — `MatchFeedback.rating == "good"` ([user-data.ts:62](../front_end/src/lib/user-data.ts:62))
+- **Explicit positive** — `MatchFeedback.rating == "good"` ([user-data.ts:62](../front_end/src/lib/user-data.ts))
 - **Explicit negative** — `MatchFeedback.rating == "bad"`
 - **Implicit negative** — viewed in dashboard, scrolled past, no action within N days
 
-`MatchFeedback` already carries `match_score` at the moment of feedback ([user-data.ts:62](../front_end/src/lib/user-data.ts:62)) — this is exactly what we need for label/feature alignment. We extend it to also carry the dimension breakdown.
+`MatchFeedback` already carries `match_score` at the moment of feedback ([user-data.ts:62](../front_end/src/lib/user-data.ts)) — this is exactly what we need for label/feature alignment. We extend it to also carry the dimension breakdown.
+
+> **Today:** the `applied_rfp_ids` / `in_progress_rfp_ids` lists above are v1 names. The tracker status now lives in `match_state.status` (`saved`, `in_progress`, `bid_submitted`, `won`, `lost`, `no_bid`), and `bid_submitted` is logged as the outcome `applied`. The dimension breakdown is not added to `MatchFeedback`; it is logged per impression instead (§ 3.0). The label weights the model actually uses are in § 4.0.
 
 **What we are explicitly not optimizing:**
 - Win rate (too sparse, too confounded — see § 1.2)
@@ -44,18 +61,23 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 
 `match_impressions` and `match_outcomes` exist ([schema.ts](../front_end/src/db/schema.ts)), written by [match-learning-log.ts](../front_end/src/lib/match-learning-log.ts). [impression-tracker.ts](../front_end/src/lib/impression-tracker.ts) decides on the client what counts as shown. Where this differs from the original SQL below, the code wins:
 
-- **"Shown" means seen.** A card is logged once it has been at least half on screen for one second, not when the list is fetched. Once per RFP per page visit, unless a rescore changes its result.
+- **"Shown" means seen.** A card is logged once it has been at least half on screen for one second, not when the list is fetched. Once per RFP per page visit, unless a rescore changes its result. Saving or rating from a card counts as having seen it. The client batches cards and posts them to `POST /api/match/impressions` after 3 seconds, at 50 cards, or when the tab is hidden.
+- **The server fills in the features.** The client sends only `rfpId`, `resultKey`, `position` and `exploration`. Category scores come from the cached `match_state.match_data`, or from a live `matchV2()` when the cached result has no version stamps. A batch holds at most 50 items (`kpi.maxBatchSize`) and the endpoint is rate-limited per user (`kpi.rateLimit`, 60 requests a minute).
 - **Surfaces are `matches`, `matches_sub`, `detail` and `detail_sub`.** On the `_sub` surfaces (list in subcontractor mode, Sub tab) the user saw `sub_score`, not `score_total`; keep them out of prime weight training. Opening the other tab logs another impression. Detail-page views have no position. They cover users arriving from the roundup email. The email itself isn't logged.
 - **Category scores are nullable.** null means the matcher treated the category as unknown and left it out of the average. Training must handle this explicitly, not as 0. `score_description` is gone because the matcher no longer has that category.
 - **Extra columns:** `soft_bonus` (added after the weighted average), `tier`, `sub_score` and `rfp_deadline`. When `gates_passed` is false, `score_total` is 0 and says nothing about the weights.
 - **Stale rows are skipped.** The page sends back a key identifying the exact result it displayed. If a rescore changed any logged feature before the write, the row is dropped.
-- **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. The log is append-only, so a changed mind is a later row. Use the latest one.
+- **Outcomes:** `saved`, `in_progress`, `applied`, `won`, `lost`, `no_bid`, `status_cleared`, `thumbs_up`, `thumbs_down`, `feedback_removed`. They are written by `PATCH /api/user/rfp-status/` on every status change and rating. The log is append-only, so a changed mind is a later row. Use the latest one.
 - **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Reason edits and undos keep the link of the action they revise, even if the user has switched tracks. Null if there is no impression.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
 - **`visit_id`** groups the cards seen in one visit to the list page under one set of filters and sort. Changing either starts a new one. Cards sharing it were on offer together. Null on detail views and on rows from before the column existed.
-- **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts). Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
+- **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts), currently `hand-tuned-1` and `matching-v2.1`. Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
+- **Hidden sources are never logged.** Impressions for `planetbids_*` RFPs are dropped on the server, the same as everywhere else users read RFPs.
+- **Logging never breaks a request.** Both writers catch their own errors, including the tables not existing yet.
 
 ### 3.1 Match impression log
+
+*Original design. The table that shipped is `matchImpressions` in [schema.ts](../front_end/src/db/schema.ts); § 3.0 lists the differences.*
 
 Every time a match is rendered to a user, we write one row. This is the training corpus.
 
@@ -95,6 +117,8 @@ Notes:
 
 ### 3.2 Match outcome log
 
+*Original design. The table that shipped is `matchOutcomes` in [schema.ts](../front_end/src/db/schema.ts). `impression_id` is nullable there, and neither `expired` nor `dismissed` is written (§ 3.0).*
+
 A separate table for outcomes. We never UPDATE an impression — we INSERT outcomes. This makes the log append-only and replayable.
 
 ```sql
@@ -117,6 +141,8 @@ CREATE INDEX idx_match_outcomes_user_outcome ON match_outcomes (user_id, outcome
 - `dismissed` is an explicit user action (X-button on a match card). Different signal from `expired` or `thumbs_down`.
 
 ### 3.3 Scraped bid label table
+
+*Planned. Not built.*
 
 Parallel structure for training rows derived from PlanetBids `BidResult` / `ProspectiveBidder` data. Each row says: this real-world vendor, with this profile, did or did not bid on this RFP. Lets us train on a much larger corpus than just our user base.
 
@@ -144,18 +170,74 @@ This table is hydrated by the scraping post-process (the same job that produces 
 
 ### 4.0 What is implemented
 
-A Bayesian choice model, [match-weight-model.ts](../front_end/src/lib/match-weight-model.ts), replaces the plain logistic regression in § 4.1. Where they differ, the code wins.
+A Bayesian choice model, [match-weight-model.ts](../front_end/src/lib/match-weight-model.ts), replaces the plain logistic regression in § 4.1. Where they differ, the code wins. It is pure functions with no I/O; [match-weight-posterior.ts](../front_end/src/lib/match-weight-posterior.ts) does the database work.
 
-- **Choices, not yes/no labels.** Each list visit is a choice set: given the cards seen together, how likely was this one to be picked? Utility is `scale × match score − attention × ln(position)`, using the matcher's own weighted average, so unknown categories drop out the same way and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out. Position bias (§ 5.2) is learned alongside.
-- **The hand-tuned weights are the prior.** Each weight is assumed to be within about 2.5x of its current value until the data says otherwise. The result is a mean and covariance, not just a point estimate.
-- **Labels** use the user's final word on an RFP. Saves, bids and good ratings are picks; a bad rating is the same model in reverse, the worst of the visit. Withdrawn, conflicting and `no_bid` actions are ignored. Only cards seen before the pick count as passed over, and none the user acted on. A visit with no action says nothing.
-- **Only prime list visits** with a `visit_id` and the current `MODEL_VERSION` are used. Actions on RFPs reached some other way have no alternatives to compare with.
+**Likelihood.** A conditional logit over the cards a user saw together. For each card in a choice set:
 
-Run `npm run weights:train` for a report: learned weights, 90% intervals, and a comparison with the current weights on later visits, trained only on what had happened by the cutoff. `--exclude=<user ids>` leaves out team accounts. `--save` stores the posterior in `match_weight_posteriors`, which only affects exploration. Scores change only when someone edits `WEIGHTS`. Nothing runs on a schedule.
+```
+matchScore = Σ(w_k × score_k) / Σ(w_k)  over known categories  +  softBonus
+utility    = scale × matchScore − attention × ln(position)
+P(pick)    = softmax(utility) over the choice set
+```
 
-**How much data it needs.** `npm run weights:simulate` tests the model on made-up users with known preferences. About 18% of the total weight starts in the wrong category. That falls to roughly 12% after 200 picks and 10% after 400-500. Below about 100 picks, learned weights beat the current ones only about half the time, so don't promote them. The 90% intervals cover the truth about 85% of the time on ranked lists, so read them as slightly too narrow.
+`matchScore` is the matcher's own weighted average, so unknown (null) categories drop out the same way and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out, because the model only compares cards within one set. `attention` soaks up position bias (§ 5.2), so it is learned alongside the weights instead of being blamed on them. A bad-match rating uses the same model with the sign of `scale` flipped: the card is the worst of the visit.
+
+**Parameters.** Nine: `ln(weight)` for each of the seven categories (capability, specialty, scope, complexity, agency, location, duration), `ln(scale)`, and `attention`. Working in logs keeps weights positive without clipping.
+
+**Prior.** Independent Gaussians centred on the current system:
+
+| Parameter | Prior mean | Prior sd |
+|---|---|:-:|
+| `ln(weight_k)` | `ln` of the hand-tuned weight | 0.5 |
+| `ln(scale)` | `ln(4)` | 1 |
+| `attention` | 0.5 | 0.5 |
+
+An sd of 0.5 on a log weight says each weight is probably within about 2.5x of its hand-tuned value until the data says otherwise. The attention prior corresponds to slot 1 getting roughly 2-3x the picks of slot 5.
+
+**Fit.** `fitWeights` climbs to the posterior mode with Newton steps on the Fisher information (step-halving line search, at most 200 iterations), then takes the inverse information at the mode as the covariance (a Laplace approximation). The result is a `Posterior`: a 9-element mean and a 9×9 covariance. With no choices it returns the prior unchanged.
+
+**What counts as a choice set** (`buildChoices`):
+
+- Only impressions on the prime list (`surface = 'matches'`) with `gates_passed`, a `visit_id`, a position, and the current `MODEL_VERSION` are loaded. A visit is one trip to the list under one set of filters and sort.
+- A user's history on an RFP is reduced to their final word. `saved`, `in_progress`, `applied`, `won` and `lost` are picks (a lost bid was still a bid). `status_cleared` or `no_bid` erases an earlier pick. A thumbs-up is a pick; a thumbs-down is a dislike; `feedback_removed` erases either.
+- Conflicting signals (a bad rating on an RFP the user also saved) give no choice. Neither does an action with no linked impression.
+- The pick's visit is the one where the user first acted. A later stage (saved, then applied) raises the weight but does not move the pick.
+- The alternatives are the other cards seen in that visit **up to the moment of the pick**, in the version showing at the time, that the user never acted on in that visit or earlier. Cards scrolled to afterwards don't count. If no alternatives remain, there is no choice.
+- Label weight: `applied`, `won`, `lost` 1.0; `saved`, `in_progress` 0.5; either rating 0.5. When a pick has both a status and a thumbs-up, the larger weight is used.
+
+**Storage.** `--save` inserts a row into `match_weight_posteriors`: `model_version`, `mean`, `covariance`, the normalized `weights`, `choice_count`, `user_count`, `trained_at`. The table is insert-only. `loadPosterior` reads the newest row for the current `MODEL_VERSION` and falls back to the prior.
+
+**How a posterior is used.** Only for exploration (§ 5.3). Displayed scores keep using `WEIGHTS` in `matching-v2.ts`. To promote learned weights, edit `WEIGHTS`, bump `WEIGHTS_VERSION`, update the unit test that pins them, and rebuild the match cache.
+
+**Running training.** From `front_end/`, with `DATABASE_URL` in `.env.local`:
+
+```bash
+npm run weights:train                                # report only; read-only
+npm run weights:train -- --exclude=<user id>,<user id>   # leave out team and test accounts
+npm run weights:train -- --save                      # also store the posterior
+```
+
+Any other argument is an error. The report prints:
+
+1. The number of choices and users, with a warning when one user made more than half of them.
+2. A table of current weight, learned weight and 90% interval per category (4,000 posterior draws).
+3. A held-out comparison: the model is fitted on what had happened by the 80% mark and tested on later visits. It prints log loss and top-pick rate for the learned weights and for a baseline that keeps the current weights but still learns `scale` and `attention`. This needs at least 30 test choices; below that it says so and skips the comparison.
+4. A verdict: keep the current weights (learned log loss is no better), better but review (some weight moved more than 0.10, the § 4.2 budget), or learned weights predict better.
+
+Nothing runs on a schedule, and the script never changes scores.
+
+**How much data it needs.** `npm run weights:simulate` tests the model on made-up users with known preferences. It needs no database and takes about 30 seconds.
+
+```bash
+npm run weights:simulate                        # seed 329, one exploration slot in 10
+npm run weights:simulate -- --seed=1 --every=10
+```
+
+It simulates 40 populations at 0 to 800 picks each, with and without exploration, and reports the share of total weight on the wrong category, how often learned weights predict new picks better than the current ones, and how often the true weight falls inside the 90% interval. With the default seed on 2026-12-21: 18% of the weight is misplaced before any data, 13% after 200 picks, 11% after 400 and 10% after 800. Learned weights beat the current ones in 45-60% of populations at 25-50 picks, about 75% at 100-200, and 90% at 800. The 90% intervals covered the truth 81-89% of the time, so read them as slightly too narrow. This is one run; other seeds will differ. Below about 100 picks, don't promote learned weights. The features are made up (agency and duration are mostly unknown, as in the first production rows), so this is rough guidance, not a forecast.
 
 ### 4.1 Form
+
+*Original design, superseded by the choice model in § 4.0. The reasoning for a simple, interpretable model still applies. The matcher now has seven categories; `score_description` no longer exists.*
 
 A logistic regression on the 8 dimension sub-scores plus a small set of bias-correction features:
 
@@ -186,6 +268,8 @@ If LR plateaus on the eval set, the next step is gradient-boosted trees on the s
 
 ### 4.2 The weight transformation
 
+*Original design. The choice model learns log weights, so they are positive by construction, and `weightsFrom` normalizes them to sum to 1. Step 4 survives: the training report flags any weight that moved more than 0.10. Nothing is auto-deployed.*
+
 Logistic regression returns coefficients on an unbounded scale. The matching pipeline expects weights in [Matching-Values.md](Matching-Values.md) that sum to 1.0 across the soft-score dimensions.
 
 The transformation:
@@ -197,6 +281,8 @@ The transformation:
 The 0.10 / 1.0 ratio is the budget for "drift in one weekly cycle." Bigger movements mean either a real shift in user behavior (worth investigating) or a labeling bug (must be caught).
 
 ### 4.3 Personalization
+
+*Planned. Not built. There is one global model.*
 
 Two-stage:
 - **Global model** — one weight vector trained on all users. Default for new accounts and for any user with < 20 outcome events.
@@ -223,6 +309,8 @@ Users only apply to RFPs we showed them. If we hide everything below score 60, w
 
 A match in slot 1 gets ~2–3× more applications than the same match in slot 5, purely from position. Without correction, weights drift toward whatever we already rank highly = self-fulfilling.
 
+*Implemented as the `attention × ln(position)` term in the choice model (§ 4.0). The PBM below is still only an idea.*
+
 **Treatment:**
 - Include position as a feature at training time (not at scoring time). The coefficient soaks up the position-attributable lift; the dimension weights end up cleaner.
 - Alternative for v2 of the model: a Position Bias Model (PBM) — assume `P(apply | shown, rel) = P(examine | position) × P(apply | rel, examined)`. Fit examination probabilities from the exploration slot data, then divide. More principled, more code.
@@ -230,7 +318,9 @@ A match in slot 1 gets ~2–3× more applications than the same match in slot 5,
 
 ### 5.3 Feedback-loop collapse
 
-**Implemented, but off:** `matching.exploreEvery` in [civitas.config.json](../civitas.config.json) is 0. Set it to 10 and one slot in every ten goes to the RFP ranked best by one random draw from the weight posterior (Thompson sampling), out of those that would rank below that block of ten. Never in the first three slots of a block, only in the default best-match sort, and never an RFP the user already acted on. The draw is fixed per user per day so the list holds still. Rows are tagged `is_exploration`. They need no 10x weight, because the choice model conditions on what was shown. Code: [match-exploration.ts](../front_end/src/lib/match-exploration.ts).
+**Implemented, but off:** `matching.exploreEvery` in [civitas.config.json](../civitas.config.json) is 0. Set it to 10 and one slot in every ten goes to the RFP ranked best by one random draw from the weight posterior (Thompson sampling), out of those that would rank below that block of ten. Never in the first three slots of a block, only in the default best-match sort on the prime track, and never an RFP that fails a hard gate or that the user already saved or rated. The draw is fixed per user per UTC day so the list holds still. Rows are tagged `is_exploration`. They need no 10x weight, because the choice model conditions on what was shown.
+
+How it is wired: `GET /api/match` draws one set of weights from the newest saved posterior (or the prior, if none is saved) and attaches an `exploreScore` to each candidate row ([match-weight-posterior.ts](../front_end/src/lib/match-weight-posterior.ts)). The list page moves the chosen rows with `placeExploration` ([match-exploration.ts](../front_end/src/lib/match-exploration.ts)). Displayed scores never change. Values of `exploreEvery` of 3 or less do nothing.
 
 **It hasn't been shown to help.** Across 225 simulated populations, exploring changed the weight error by under half a point, within noise, for Thompson sampling, random picks and picks where the draw most disagreed with the current score. Ranked lists already vary enough to learn from. It cost nothing measurable either. It is off because users would see slightly out-of-order lists for no proven gain.
 
@@ -251,6 +341,8 @@ We have multiple label sources of varying quality. They get pooled into one trai
 
 ### 6.1 In-app signals
 
+*Original design. The weights the choice model uses are in § 4.0: `applied` / `won` / `lost` 1.0, `saved` / `in_progress` 0.5, either rating 0.5. `dismissed` and `expired` are not used; a card left untouched is simply an alternative in its visit's choice set.*
+
 | Signal | Source | Weight in loss |
 |---|---|:-:|
 | `applied` | `match_outcomes` | 1.0 |
@@ -263,6 +355,8 @@ We have multiple label sources of varying quality. They get pooled into one trai
 Why thumbs is weighted equal to in-progress and not higher: thumbs is a deliberate explicit action but it's also rare and over-represents users who like to give feedback. `applied` is the actual product objective.
 
 ### 6.2 Scraped bid signals
+
+*Planned. Not built.*
 
 PlanetBids `BidResult` and `ProspectiveBidder` data gives us label rows for vendors who never signed up for Civitas. We materialize a synthetic profile for each scraped vendor (using the `Vendor` enrichment from the webscraping branch) and treat their bids as positive labels.
 
@@ -278,6 +372,8 @@ Three caveats on scraped data:
 3. **Selection bias by source.** PlanetBids vendors skew toward firms that have already invested in the platform. Use scraped data to shape the global model, not to drive thresholds for individual users.
 
 ### 6.3 Source weighting summary
+
+*Original design. Today there is one source (in-app), each choice carries its label weight, and exploration rows get no extra weight.*
 
 ```
 loss = sum over rows of (
@@ -295,6 +391,8 @@ Source weights:
 ---
 
 ## 7. Training pipeline
+
+*Planned. Today training is `npm run weights:train`, run by hand against the database in `.env.local` (§ 4.0). There is no schedule, no canary and no automatic promotion. Snapshots go to `match_weight_posteriors`, not the `matching_weights` table named below.*
 
 ### 7.1 Cadence
 
@@ -329,6 +427,8 @@ Default to ECS Fargate to keep the data plane in-VPC.
 ## 8. Evaluation
 
 The v2 spec has no evaluation framework. This is the part that closes that gap.
+
+*Partly built. The training report does a time split (first 80% of choices to train, later visits to test) and compares held-out log loss and top-pick rate against the current weights. NDCG, recall, calibration, per-cohort breakouts, the promotion gate and the canary are not built.*
 
 ### 8.1 Time-split eval set
 
@@ -368,6 +468,8 @@ Canary lasts 7 days; we need at least one full weekly attention cycle.
 
 ## 9. Cold-start
 
+*Planned. Not built. Every user is scored with the same global `WEIGHTS`.*
+
 A user with zero impressions, zero outcomes, no application history. Three layers, in order:
 
 1. **Use global weights.** Default for the first ~20 outcomes.
@@ -398,7 +500,7 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 - ~~Logging of impressions and outcomes.~~ Done (§ 3.0).
 - ~~`expired` daily sweep job.~~ Not needed; derived from `rfp_deadline` (§ 3.0).
 - ~~Logistic regression training script; manual run, manual deploy.~~ Done, as a choice model (§ 4.0).
-- Offline eval set + the four promotion-gate metrics (§ 8.2).
+- Offline eval set + the four promotion-gate metrics (§ 8.2). Partly done: the time-split comparison exists; the four gate metrics do not.
 - No exploration slot yet, no canary — we're collecting clean data first.
 
 ### Phase 2 (~3 weeks)
@@ -407,7 +509,7 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 - ECS Fargate scheduled training; weekly cadence.
 - Canary promotion infrastructure (10% user split by stable hash of `user_id`).
 - Per-cohort eval breakouts.
-- `weights_version` plumbed end-to-end so we can reconstruct any past decision.
+- ~~`weights_version` plumbed end-to-end so we can reconstruct any past decision.~~ Done: every `MatchResult` and impression row carries `weightsVersion` and `modelVersion` (§ 3.0).
 
 ### Phase 3 (~3 weeks)
 
@@ -418,7 +520,7 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 
 ### Phase 4 (deferred)
 
-- Position Bias Model (§ 5.2) if exploration data shows position-as-feature is insufficient.
+- Position Bias Model (§ 5.2) if exploration data shows the position term in the choice model is insufficient.
 - Self-improving extraction (§ 10).
 - Move from logistic regression to gradient-boosted trees if the LR plateaus on eval.
 
@@ -427,7 +529,7 @@ This sits downstream of weight learning, not parallel to it. Don't build it unti
 ## 12. Open questions
 
 1. **Does `match_impressions` belong in Postgres or a separate analytical store?** Volume estimate: ~10 matches × N users × daily ≈ low thousands per day at current scale, fine for Postgres for the foreseeable future. Revisit at 100k/day.
-2. **How to attribute outcomes when a user views the same RFP across multiple surfaces** (dashboard, email, search)? Probably first-touch attribution; needs a decision before logging goes live.
+2. ~~**How to attribute outcomes when a user views the same RFP across multiple surfaces** (dashboard, email, search)? Probably first-touch attribution; needs a decision before logging goes live.~~ Decided: see "Attribution" in § 3.0.
 3. **Scraped vendor → synthetic profile mapping is lossy.** Need to validate that synthetic profiles are similar enough in distribution to real Civitas profiles for the model to generalize. Sample-based audit before turning on scraped labels.
 4. **Should `dismissed` and `thumbs_down` be one signal or two?** Different actions, but both express "no." Possibly merge after seeing distributions.
-5. **Exploration slot for users on email digests** — emails can't easily randomize. Decide if email-sourced impressions are excluded from training or treated as position-bias-corrected only.
+5. **Exploration slot for users on email digests** — emails can't easily randomize. Decide if email-sourced impressions are excluded from training or treated as position-bias-corrected only. (Today the email itself isn't logged, and detail-page views are not used for training.)

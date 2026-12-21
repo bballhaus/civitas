@@ -7,7 +7,11 @@ This document covers all security controls implemented in Civitas, the audit tha
 A full security audit was performed across the frontend (Next.js),
 backend (API routes), scraping pipeline (Python / Lambda), and
 infrastructure (AWS). The audit identified 17 issues across critical,
-high, and medium severity. All actionable issues have been resolved.
+high, and medium severity, and this page recorded them all as resolved.
+The issue list itself was never checked into the repo, so the count
+cannot be re-verified; the controls described below were each checked
+against the code on 2026-12-21, and open gaps found since are listed
+under [Remaining Work](#remaining-work).
 Subsequent additions:
 
 - v2 contract pipeline (Sonnet extractor + Haiku classifier) inherits
@@ -22,7 +26,18 @@ Subsequent additions:
   ${CIVITAS_CRON_SECRET}`.
 - Admin routes (`/api/admin/*` excluding the cron variant) require both
   a JWT cookie and an allowlist match in
-  [`lib/admin-auth.ts`](../front_end/src/lib/admin-auth.ts).
+  [`lib/admin-auth.ts`](../front_end/src/lib/admin-auth.ts). The cron
+  variant, `/api/admin/aggregate-kpis`, requires `Authorization: Bearer
+  ${CRON_SECRET}` instead.
+- Verification-email resend (`/api/auth/resend-verification/`) is keyed
+  on an unguessable signup id, not an email address. See
+  [Email Verification](#email-verification).
+- The KPI ingest endpoints (`/api/events/track`,
+  `/api/match/impressions`) are rate limited and size capped. See
+  [KPI and Learning-Log Ingest](#kpi-and-learning-log-ingest).
+- `front_end/scripts/analyze-matching.cjs` used to carry inline AWS
+  keys. It now uses the default credential chain, and scraper output
+  and outreach contact CSVs are no longer tracked in git.
 
 ## Authentication
 
@@ -34,45 +49,72 @@ Subsequent additions:
 
 | Setting | Value |
 |---------|-------|
+| Name | `civitas_session` |
 | HttpOnly | `true` |
 | Secure | `true` in production, `false` in dev |
 | SameSite | `Strict` |
 | Max-Age | 7 days (driven by `auth.jwtExpiryDays` in `civitas.config.json`) |
 | Path | `/` |
 
-**Files:** `front_end/src/lib/auth.ts` (cookie helpers), `front_end/src/app/api/auth/login/route.ts`, `signup/route.ts`, `logout/route.ts`
+The cookie is set by login, by verify-email, and by signup only when
+`SKIP_EMAIL_VERIFICATION=true`. `getAuthenticatedUser` reads the cookie
+first and falls back to an `Authorization: Bearer <jwt>` header for API
+clients.
+
+**Files:** `front_end/src/lib/auth.ts` (cookie helpers), `front_end/src/app/api/auth/login/route.ts`, `verify-email/route.ts`, `signup/route.ts`, `logout/route.ts`
 
 ### Token Lifetime
 
-JWT expiry is 7 days, sourced from `auth.jwtExpiryDays` in `civitas.config.json`. Logout clears the cookie server-side (sets `Max-Age=0`), making the token immediately unusable.
+JWT expiry is 7 days, sourced from `auth.jwtExpiryDays` in `civitas.config.json`. Logout clears the cookie (sets `Max-Age=0`). The JWT is stateless and there is no revocation list, so a token copied before logout stays valid until it expires.
 
 ### Password Security
 
 - **Hashing:** bcrypt with 12 rounds (`front_end/src/lib/auth.ts`)
 - **Validation:** Minimum 8 chars, at least one uppercase, one lowercase, one special character
-- **Legacy migration:** Django PBKDF2 hashes are transparently re-hashed to bcrypt on first login
-- **JWT secret:** Validated to be at least 32 characters; rejects placeholder values
+- **Legacy hashes:** `verifyDjangoPbkdf2` remains in `lib/auth.ts`, but the login route verifies bcrypt hashes from Postgres only and does not call it
+- **JWT secret:** Validated to be at least 32 characters; rejects the placeholder `CHANGE_ME_IN_PRODUCTION`. The check runs when a token is signed or verified
+- **Login failures:** Unknown username and wrong password return the same `401 Invalid credentials`
 
 ### Password Reset
 
-Full forgot-password flow with token-based reset:
+Forgot-password flow with token-based reset:
 1. User submits email to `/api/auth/forgot-password/`
 2. Server generates a `crypto.randomUUID()` token with 1-hour expiry
 3. Email sent via Resend (or logged to console in dev when `RESEND_API_KEY` is unset)
 4. User clicks link to `/reset-password?token=...&username=...`
 5. Server validates token, hashes new password, clears token
 
+The forgot-password route always returns the same success message, so
+it cannot be used to check whether an email is registered.
+
+**Known gap:** both routes still read and write the legacy S3 user
+store. Forgot-password looks the email up in `system/email-index.json`
+and stores the token in `users/{username}.json`; reset-password writes
+the new hash to that same file. Signup and login moved to Postgres, and
+nothing adds new accounts to the S3 index (`registerEmail` in
+`lib/email-index.ts` has no callers). As the code stands, an account
+created through the current signup gets the success message but no
+email, and a reset completed for an older account does not change the
+`users.password_hash` that login checks. Change-password
+(`/api/auth/change-password/`) is Postgres-backed and works. This is
+listed under [Remaining Work](#remaining-work).
+
 **Files:** `front_end/src/app/api/auth/forgot-password/route.ts`, `reset-password/route.ts`, `front_end/src/app/forgot-password/page.tsx`, `reset-password/page.tsx`
 
 ### Email Verification
 
 - **Production:** Email-verify-before-create. `POST /api/auth/signup/`
-  writes a `pending_users` row with a verification token and emails the
-  link via Resend; clicking the link promotes the row into `users` in a
-  transaction.
-- **Development:** Auto-verified when `NODE_ENV=development` and
-  `RESEND_API_KEY` / `CIVITAS_FROM_EMAIL` are unset (the helper logs
-  the would-be message and returns success).
+  writes a `pending_users` row with a verification token (32 random
+  bytes, hex) and a 24-hour expiry, and emails the link via Resend. No
+  auth cookie is set. Clicking the link promotes the row into `users`
+  (with `email_verified = true` and an empty `profiles` row) in a
+  transaction, sets the cookie and redirects to `/onboarding`. Signing
+  up again with the same email or username before verifying replaces
+  the earlier pending row, which invalidates its link.
+- **Development:** When `NODE_ENV=development` and `RESEND_API_KEY` /
+  `CIVITAS_FROM_EMAIL` are unset, the email helper logs the message,
+  including the verification link, to the server console and returns
+  success. The account is still created only when that link is opened.
 - **Resend:** `POST /api/auth/resend-verification/` re-sends the same
   link and, if the send succeeds, restarts its 24-hour expiry. The caller
   passes the random `signupId` returned by signup, never an email address,
@@ -83,15 +125,26 @@ Full forgot-password flow with token-based reset:
   route creates the user immediately and short-circuits the verification
   step.
 - **Storage:** `pending_users.verification_token`,
-  `users.email_verified`.
+  `pending_users.expires_at`, `users.email_verified`.
+- **Failure cases:** verify-email redirects to
+  `/login?verify_error=...` for a missing, unknown or expired token, or
+  when the username or email was taken in the meantime.
 
-**File:** `front_end/src/app/api/auth/verify-email/route.ts`
+**Files:** `front_end/src/app/api/auth/signup/route.ts`,
+`resend-verification/route.ts`, `verify-email/route.ts`,
+`front_end/src/db/queries/pending-users.ts`
 
 ### Email Uniqueness
 
-S3-based email index at `system/email-index.json` maps emails to usernames. Checked on signup to prevent duplicate registrations.
+Signup rejects a username or email that already exists in `users`
+(`getUserByUsername`, `getUserByEmail`), and both columns carry unique
+constraints in `users` and `pending_users`.
 
-**File:** `front_end/src/lib/email-index.ts`
+The older S3 index at `system/email-index.json`
+(`front_end/src/lib/email-index.ts`) is no longer written. It is read
+only by the password-reset routes and the SES bounce webhook.
+
+**Files:** `front_end/src/app/api/auth/signup/route.ts`, `front_end/src/db/schema.ts`
 
 ## Rate Limiting
 
@@ -101,20 +154,33 @@ The Next.js proxy (`front_end/src/proxy.ts`) applies rate limiting at the edge b
 
 | Endpoint | Limit | Window |
 |----------|-------|--------|
-| `/api/auth/*` | 10 requests | 1 minute |
+| `/api/auth/*` except `/api/auth/me` | 10 requests | 1 minute |
 | `/api/profile/extract` | 5 requests | 1 minute |
+
+`/api/auth/me` is skipped because every page load calls it. The proxy
+uses a fixed window per IP.
 
 ### Route-Level
 
-Individual auth routes apply stricter per-IP limits using the sliding window rate limiter (`front_end/src/lib/rate-limit.ts`):
+Individual routes apply their own limits using the sliding window rate limiter (`front_end/src/lib/rate-limit.ts`):
 
-| Endpoint | Limit | Window |
-|----------|-------|--------|
-| Login | 5 attempts | 15 minutes |
-| Signup | 5 attempts | 15 minutes |
-| Forgot Password | 3 attempts | 15 minutes |
+| Endpoint | Limit | Window | Key |
+|----------|-------|--------|-----|
+| Login | 5 attempts | 15 minutes | IP |
+| Signup | 5 attempts | 15 minutes | IP |
+| Forgot Password | 3 attempts | 15 minutes | IP |
+| Resend Verification | 5 attempts | 15 minutes | IP |
+| Resend Verification | 3 attempts | 15 minutes | Email of the pending signup |
+| `/api/events/track` | 60 requests | 1 minute | Username + IP |
+| `/api/match/impressions` | 60 requests | 1 minute | User id |
 
-Returns `429 Too Many Requests` with `Retry-After` header.
+Returns `429 Too Many Requests` with `Retry-After` header (the
+impressions route omits the header).
+
+Login, signup and forgot-password share one counter per IP, because all
+three key on the bare IP in the same store. The other rows use prefixed
+keys. Both limiters hold their counters in process memory, so limits
+apply per serverless instance and reset on a cold start.
 
 ## Content Security Policy
 
@@ -125,9 +191,21 @@ Returns `429 Too Many Requests` with `Retry-After` header.
 **After:** Per-request cryptographic nonces are generated in `proxy.ts` and injected into the CSP header. No `unsafe-inline` or `unsafe-eval` for scripts.
 
 ```
-script-src 'self' 'nonce-{random}'
+default-src 'self'
+script-src 'self' 'nonce-{random}' 'strict-dynamic'
 style-src 'self' 'unsafe-inline'
+img-src 'self' data: blob: https://{bucket}.s3.{region}.amazonaws.com
+font-src 'self' data:
+connect-src 'self' https://{bucket}.s3.{region}.amazonaws.com https://api.groq.com
+frame-ancestors 'none'
+base-uri 'self'
+form-action 'self'
 ```
+
+In development only, `script-src` also includes `'unsafe-eval'` (needed
+by the Next.js dev server). The S3 origin is built from `AWS_S3_BUCKET`
+and `AWS_REGION`. The proxy matcher covers every route except
+`_next/static`, `_next/image`, `favicon.ico` and `icon.png`.
 
 `style-src` still requires `'unsafe-inline'` because Tailwind CSS v4 injects `<style>` tags at runtime that don't support nonces.
 
@@ -139,6 +217,7 @@ Set via `front_end/next.config.ts`:
 
 | Header | Value |
 |--------|-------|
+| X-DNS-Prefetch-Control | `on` |
 | Strict-Transport-Security | `max-age=63072000; includeSubDomains; preload` |
 | X-Frame-Options | `DENY` |
 | X-Content-Type-Options | `nosniff` |
@@ -150,18 +229,49 @@ Set via `front_end/next.config.ts`:
 
 ### File Uploads
 
-Contract uploads (`/api/contracts/`) are validated with:
-1. **Extension check:** Only `.pdf`, `.docx`, `.doc`, `.txt` allowed
-2. **Magic byte check:** File content is verified against expected signatures (e.g., `%PDF` for PDFs, `PK` for DOCX/ZIP, OLE header for DOC)
-3. **Size limit:** 25 MB maximum
+Contract uploads (`/api/contracts/v2/` and the legacy `/api/contracts/`) are validated with:
+1. **Size limit:** 25 MB maximum (`upload.maxFileSize` in `civitas.config.json`)
+2. **Extension check:** Only `.pdf`, `.docx`, `.doc`, `.txt` allowed
+3. **Magic byte check:** File content is verified against expected signatures (e.g., `%PDF` for PDFs, `PK` for DOCX/ZIP, OLE header for DOC). `.txt` has no signature and is not checked
 
-**File:** `front_end/src/app/api/contracts/route.ts`
+The legacy `/api/profile/extract` checks size, extension and a 10-file
+batch limit, but not magic bytes. It does not require a session; the
+proxy rate limit is its only gate.
+
+**Files:** `front_end/src/app/api/contracts/v2/route.ts`, `front_end/src/app/api/contracts/route.ts`, `front_end/src/app/api/profile/extract/route.ts`
 
 ### RFP ID Validation
 
-All RFP ID fields are validated with `^[\w\-.:]{1,200}$` — alphanumeric, dashes, dots, colons, underscores, max 200 characters.
+RFP IDs sent to `/api/user/rfp-status/` are validated with `^[\w\-.:]{1,200}$` — alphanumeric, dashes, dots, colons, underscores, max 200 characters.
 
 **File:** `front_end/src/app/api/user/rfp-status/route.ts`
+
+### Attachment Proxy
+
+`GET /api/attachments/[...key]` requires a session and only serves keys
+under `scrapes/v2/attachments/`. Keys containing `..` are refused. It
+redirects to a presigned S3 URL that expires after one hour, so the
+bucket stays private.
+
+**File:** `front_end/src/app/api/attachments/[...key]/route.ts`
+
+### KPI and Learning-Log Ingest
+
+`POST /api/events/track` accepts browser events:
+
+- Only types in `CLIENT_EVENT_TYPES` are kept; server-only event types
+  sent from a browser are dropped.
+- Unauthenticated requests get `204` and nothing is written.
+- Body limit 64 KB, at most 50 events per batch (`kpi.maxBatchSize`).
+- Payloads are flattened: at most 20 keys, string values cut to 200
+  characters (1,000 for the `message` of `error_occurred`), and only
+  strings, finite numbers and booleans are kept.
+
+`POST /api/match/impressions` requires a session, shares the 60/min
+limit and the 50-item batch cap, and validates the surface, RFP id
+length and `visitId` shape before writing to `match_impressions`.
+
+**Files:** `front_end/src/app/api/events/track/route.ts`, `front_end/src/app/api/match/impressions/route.ts`, `front_end/src/lib/match-learning-log.ts`
 
 ## LLM Security
 
@@ -192,17 +302,35 @@ agency RFP saying "vendor shall hold Class A license" would silently
 become a claim that *the user* holds Class A. See
 [Architecture-v2 § 6.4](Architecture-v2.md#64-stage-2-targeted-extractors).
 
+### PII Redaction
+
+The v2 contract pipeline runs `redactPii` on the extracted text before
+the classifier or extractor sees it, and before the 50,000-character
+cut so a match is never split. Patterns: SSN, EIN, US phone, email,
+California driver-license shape, the name after `Signature:`, and 8 to
+17 digit numbers that follow words like "account" or "routing". Each is
+replaced with a typed placeholder such as `[REDACTED-SSN]`. The total
+is stored in `contracts.pii_redacted_count`.
+
+The legacy extractor (`lib/extraction.ts`, behind
+`/api/profile/extract`) does not redact.
+
+**Files:** `front_end/src/lib/pii-redaction.ts`, `front_end/src/lib/contract-pipeline-v2.ts`
+
 ## Infrastructure Security
 
 ### S3 Bucket (`civitas-ai`)
+
+Bucket settings confirmed against AWS on 2026-12-21.
 
 | Setting | Status |
 |---------|--------|
 | Server-side encryption | SSE-S3 (AES256) enabled |
 | Versioning | Enabled |
 | Public access | All 4 block settings enabled |
+| Replication / lifecycle | None configured |
 | Credential handling | Default provider chain (no hardcoded keys) |
-| Concurrent write protection | ETag-based optimistic locking on user data |
+| Concurrent write protection | ETag `If-Match` on the legacy `users/{username}.json` writes. On a conflict the write is retried without the condition, so the last writer wins |
 
 ### SSRF Protection
 
@@ -217,12 +345,17 @@ The Lambda container image (`webscraping/v2/deploy/Dockerfile`) runs as a non-ro
 
 ### Credential Management
 
-All S3 clients use the AWS SDK default credential provider chain instead of explicit `accessKeyId`/`secretAccessKey`. This works with:
+All S3 and DynamoDB clients use the AWS SDK default credential provider chain instead of explicit `accessKeyId`/`secretAccessKey`. This works with:
 - Environment variables on Vercel
 - IAM roles on Lambda
 - Instance metadata on EC2
 
-**Files:** `front_end/src/lib/s3.ts`, `front_end/src/app/api/events/route.ts`
+`lib/config.ts` still reads `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` into `config.aws`, but no client is constructed
+from those fields. The scraper follows the same rule
+(`get_s3_client()` in `webscraping/v2/config.py`).
+
+**Files:** `front_end/src/lib/s3.ts`, `front_end/src/lib/dynamodb.ts`, `front_end/src/app/api/events/route.ts`, `webscraping/v2/config.py`
 
 ## Email (Resend)
 
@@ -247,6 +380,14 @@ with SNS signature verification in
 for backward compatibility with previously-sent SES messages. No new
 outbound mail goes through SES. See [Retired Features](Retired-Features).
 
+The webhook rejects any post whose `TopicArn` is not the expected topic
+(`CIVITAS_SES_SNS_TOPIC_ARN`, with a default in the route file), then
+verifies the SNS signature. The signing certificate must be an `https`
+URL on `sns.<region>.amazonaws.com` ending in `.pem`. On a permanent
+bounce or a complaint it sets `email_verified = false` on the legacy S3
+user record found through `system/email-index.json`. It does not update
+the Postgres `users` row.
+
 ### Graceful Fallback
 
 If `RESEND_API_KEY` or `CIVITAS_FROM_EMAIL` is unset, `lib/email.ts`
@@ -257,9 +398,17 @@ did not go out.
 
 ## Security Event Logging
 
-Structured JSON logs are emitted for all auth events. These are captured by Vercel logs and CloudWatch.
+Structured JSON logs are emitted for all auth events. These are written to stdout, which Vercel captures.
 
-**Events logged:** `login_success`, `login_failure`, `signup`, `password_change`, `password_reset_request`, `password_reset_complete`, `email_verified`
+**Events logged:** `login_success`, `login_failure`, `signup`, `signup_verification_sent`, `password_change`, `password_reset_request`, `password_reset_complete`, `email_verified`, `email_bounce`, `email_complaint`, `ses_event_received`, `ses_event_invalid`
+
+`signup_verification_sent` is logged for the first send and for each
+resend (`details` is `resend` or `resend_failed`). An optional `details`
+string carries context such as `email_verification_bypassed`.
+
+Unhandled errors in API routes are recorded separately as
+`error_occurred` KPI events (`recordError` in `lib/event-log.ts`); see
+[KPIs](KPIs.md#errors).
 
 **Format:**
 ```json
@@ -278,7 +427,11 @@ Structured JSON logs are emitted for all auth events. These are captured by Verc
 
 | Item | Priority | Notes |
 |------|----------|-------|
+| Password reset on Postgres | High | Forgot / reset-password still use the legacy S3 user store, so resets do not reach accounts or hashes in Postgres. See [Password Reset](#password-reset) |
 | IAM permission scoping | High | CodeBuild/CloudWatch use `Resource: "*"` -- kept for dev, scope before production |
+| Shared rate-limit store | Medium | Both limiters are in-memory per serverless instance; a shared store would make the limits global |
+| Bounce handling on Postgres | Low | The SES webhook updates the legacy S3 record only. Outbound mail is on Resend, which has no webhook wired up here |
+| Admin allowlist | Low | `ADMIN_EMAILS` is hardcoded in `lib/admin-auth.ts`; move to config or a column when there is more than one admin |
 | AWS Secrets Manager | Medium | Move Lambda LLM keys (Anthropic, Groq) from env vars to Secrets Manager |
 | Style nonce support | Low | Tailwind v4 needs `'unsafe-inline'` for style-src; nonce support pending upstream |
 | CSRF tokens | Low | `SameSite=Strict` cookies mitigate CSRF for same-origin; explicit tokens deferred |

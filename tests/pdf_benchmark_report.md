@@ -4,6 +4,24 @@
 **PDFs tested**: 24
 **Libraries**: pdfplumber 0.11.9, PyMuPDF 1.27.2.2, pdf-parse (Node.js)
 
+> **Note added 2026-12-21.** The results below are from the 2026-04-16 run and
+> have not been changed. What has changed since:
+>
+> - The recommendation was adopted the same day. `extract_text_from_pdf` in
+>   `webscraping/v2/pipeline/enrich.py` uses PyMuPDF (imported as `pymupdf`,
+>   not `fitz`), and `pymupdf` is in `webscraping/v2/requirements.txt`. The
+>   "Migration path" section at the end describes a change that is already made.
+> - The frontend no longer uses `pdf-parse`. `front_end/src/lib/extraction.ts`
+>   parses uploads with `mupdf` (WASM), and `pdf-parse` is not in
+>   `front_end/package.json`. The "Keep pdf-parse on the frontend" advice is
+>   out of date.
+> - To re-run: `python tests/pdf_parsing_benchmark.py` from the repo root. It
+>   reads the 24 PDFs under `docs/test-profiles/`, tries to add up to 5 RFP
+>   PDFs from S3 if AWS credentials are present, and overwrites this file.
+>   It needs `pdfplumber` (in no requirements file) and `pymupdf`. The
+>   pdf-parse column will report "not installed" unless `pdf-parse` is added
+>   back under `front_end/node_modules`.
+
 ## Summary
 
 | Metric | pdfplumber | PyMuPDF | pdf-parse |

@@ -3,12 +3,56 @@
 > **Status (2026-05-25):** **Paused.** PlanetBids-sourced RFPs are hidden
 > from all user-facing surfaces (matches list, RFP detail, saved/tracker,
 > daily roundup digest) via `front_end/src/lib/rfp-source-visibility.ts`.
-> Scrapers continue to run on the 12h schedule and write to `rfp_cache`,
-> so the data is preserved for resume. Resuming PB on the site requires a
-> business conversation with PlanetBids about per-bid attachment access
-> (see Risks & open questions below) — without their `*`-gated docs we
+> Scrapers continue to run with the scheduled `mode=all` scrape and write to
+> `rfp_cache`, so the data is preserved for resume. Resuming PB on the site
+> requires a business conversation with PlanetBids about per-bid attachment
+> access (see Risks & open questions below) — without their `*`-gated docs we
 > can't reliably score certifications / bonding / scope, so showing PB
 > matches would mislead users.
+>
+> **Status check (2026-12-21):** Still paused. Nothing in this plan has been
+> built; see "Implementation status" below. The filter in
+> `rfp-source-visibility.ts` still hides every `planetbids_*` source. The
+> scheduled scrape is the nightly `civitas-scrape-all` rule (06:00 UTC),
+> which was itself paused for a while and turned back on 2026-12-21.
+
+## Implementation status (checked against the code 2026-12-21)
+
+No phase has started. The plan below is unchanged.
+
+| Item | Status | Where |
+|---|---|---|
+| Phase 0 audit script (`scripts/planetbids_audit_registration.py`) | Not built. There is no `scripts/` directory at the repo root. | — |
+| `planetbids_vendor_state.json` in S3 | Nothing in the code reads or writes it. | — |
+| Phase 1 `vendor_profile.json` template, gitignore entry, Pydantic schema, `load_vendor_profile()` | Not built. `.gitignore` has no `vendor_profile.json` entry, and `webscraping/v2/models.py` has no vendor-profile model. Add the gitignore entry before creating the file. | — |
+| Phase 2 interactive registration script and `planetbids_registration_specs/` | Not built. | — |
+| Phase 3 batch script | Not built. | — |
+| Phase 4 confirmation polling, registration counts in `mode=monitor` | Not built. `_handle_monitor` reports health, agent budget and the issue log only. | `webscraping/v2/deploy/lambda_handler.py` |
+
+What does exist, from before this plan and from the scraper work since:
+
+- The shared login. `PlanetBidsScraper._login` reads
+  `civitas/scraping/planetbids` from Secrets Manager, or
+  `PLANETBIDS_USERNAME` / `PLANETBIDS_PASSWORD` locally
+  (`webscraping/v2/config.py`, `webscraping/v2/scrapers/planetbids.py`).
+- The `vendor_registered` flag. It is read into each site's config
+  (`get_planetbids_site_configs`) and gates the Documents-tab download path
+  (`_download_documents_tab`). No entry in `PLANETBIDS_AGENCIES` sets it, so
+  that path does not run today.
+- Gated-document detection. `_download_documents_tab` recognizes the "Become a
+  Prospective Bidder" modal, counts the gated documents per bid and logs the
+  count. This is the evidence behind the caveat below.
+- A dynamic portal registry at
+  `s3://civitas-ai/scrapes/v2/registry/planetbids.json`
+  (`_load_planetbids_from_s3`), written by the smart router when an explored
+  URL verifies as a PlanetBids portal. It holds portals to scrape, not vendor
+  registration state, and is separate from the `planetbids_vendor_state.json`
+  file proposed in Phase 0. Portals added there are not counted in the 41
+  below.
+
+One inconsistency in the plan to settle before Phase 1: the vendor profile is
+described as living at `webscraping/vendor_profile.json` and also at the
+"repo root". Pick one before adding the gitignore entry.
 
 **Goal (when resumed):** Register the shared Civitas vendor account on
 each of the 41 PlanetBids agency portals in `PLANETBIDS_AGENCIES`.

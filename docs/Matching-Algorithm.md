@@ -4,20 +4,25 @@
 > production matcher today is **v2** —
 > [Matching-Algorithm-v2](Matching-Algorithm-v2),
 > [`lib/matching-v2.ts`](../front_end/src/lib/matching-v2.ts), with
-> source-aware scoring, hard gates that fire only on non-empty data,
-> pgvector-backed semantic specialty / capability matching, prime / sub
-> parallel tracks, and an incumbent state machine.
+> hard gates that fire only on non-empty data, NAICS-based capability
+> and specialty scoring, prime / sub parallel tracks, and an incumbent
+> signal.
 >
-> v1 (`lib/rfp-matching.ts`) is no longer reachable from any active
-> navigation surface — see [Retired Features](Retired-Features) for the
-> details. The file still ships because retired pages
-> (`/dashboard`, `/dashboard/rfp/[id]`) import it and the v2 detail page
-> still imports its `CompanyProfile` / `RFP` *types*. The synonym map
-> and canonicalization tables continue to inform helpers reused by v2
-> (`profile-naics.ts`, `naics-similarity.ts`).
+> v1 (`lib/rfp-matching.ts`) is no longer linked from any navigation
+> surface — see [Retired Features](Retired-Features) for the details.
+> The file still ships (checked 2026-12-21) because the retired pages
+> `/dashboard` and `/dashboard/rfp/[id]` import it, and two v2 files
+> import its *types* only: the `/matches/[rfpId]` page
+> (`CompanyProfile`) and `lib/events-cache.ts` (`RFP`). `/dashboard`
+> redirects to `/matches`; `/dashboard/rfp/[id]` is still reachable by
+> direct URL. No v2 scoring code calls v1. `lib/capabilities.ts`, the
+> capability canonicalization table, is now imported only by
+> `rfp-matching.ts`.
 >
 > The rest of this document describes how v1 worked and is otherwise
-> unchanged.
+> unchanged. API routes, storage locations and the `/dashboard` flow it
+> mentions are v1's; match feedback, for example, now lives in the
+> Postgres `match_state` table, not the user's S3 JSON file.
 
 **Source:** `front_end/src/lib/rfp-matching.ts` (1,300+ lines)
 **Execution:** Ran entirely client-side in the browser

@@ -4,6 +4,12 @@ This doc captures the values the matching algorithm should optimize for, before 
 
 The ordering is rough — most components carry weight, and the algorithm should score them independently rather than collapse them.
 
+> **Status (2026-12-21).** This page states goals, not behavior. What the matcher does today is in [Matching-Algorithm-v2](Matching-Algorithm-v2). Three places where the code does not yet match the goals below:
+>
+> - Capabilities currently weigh more than specialties (0.40 vs 0.10), and both are scored on NAICS codes.
+> - Security clearances are not a hard gate. Profiles don't record them, so the RFP page lists them for the vendor to check.
+> - Incumbent risk is live for one signal only: a vendor named in the RFP's own documents.
+
 ---
 
 ## Specialties (the bread and butter)
@@ -46,7 +52,7 @@ Where the work physically happens. Treated as a hard filter by many contractors 
 
 ## Incumbent risk (maybe possible)
 
-Whether an existing vendor already holds this work and is likely to renew. RFPs put out for compliance reasons — the three-bid procurement requirement — often have a predetermined winner, and bidding wastes time. We don't have a clean data source for this today; flagged here as exploratory but high-value if we can solve it.
+Whether an existing vendor already holds this work and is likely to renew. RFPs put out for compliance reasons — the three-bid procurement requirement — often have a predetermined winner, and bidding wastes time. When this was written we had no clean data source for it. One exists now: the scraper's PDF enrichment extracts a named incumbent when the RFP mentions one, and the matcher lowers win probability for those RFPs. Award-history signals are still exploratory.
 
 ## Sub-on-prime path
 
