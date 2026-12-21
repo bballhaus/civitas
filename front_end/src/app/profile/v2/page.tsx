@@ -43,6 +43,11 @@ import {
   EMPLOYEE_BANDS,
 } from "@/lib/onboarding-data";
 import { NAICS_MAP } from "@/data/filter-options";
+import { changePassword } from "@/lib/api";
+import {
+  missingCompletenessItems,
+  type ProfileSectionId,
+} from "@/lib/profile-completeness";
 
 interface FullProfile {
   userId: string;
@@ -68,6 +73,7 @@ interface FullProfile {
   certifications: { id: string; canonicalId: string; displayName: string; kind: string }[];
   workAreas: { id: string; kind: string; name: string; isHard: boolean; radiusMiles: number | null }[];
   agencyRelationships: { id: string; agencyCanonical: string; agencyDisplay: string; role: string; strength: number }[];
+  account?: { username: string; email: string; emailVerified: boolean } | null;
 }
 
 function profileToSnapshot(profile: FullProfile): OnboardingSnapshot {
@@ -232,7 +238,7 @@ export default function ProfileV2Page() {
               href="/onboarding?edit=true"
               className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              Run guided wizard
+              Guided Onboarding
             </Link>
           </div>
         </div>
@@ -241,6 +247,7 @@ export default function ProfileV2Page() {
         <ProfileStrengthCard profile={profile} provenance={provenance} />
 
         <EditableSection
+          id="identity"
           title="Identity"
           accent="from-[#3C89C6] to-blue-600"
           originalSnapshot={snapshot}
@@ -250,6 +257,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="specialties"
           title="Specialties"
           accent="from-blue-500 to-blue-600"
           originalSnapshot={snapshot}
@@ -259,6 +267,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="capabilities"
           title="Capabilities"
           accent="from-emerald-500 to-emerald-600"
           originalSnapshot={snapshot}
@@ -268,6 +277,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="naics"
           title="NAICS codes"
           accent="from-slate-500 to-slate-600"
           originalSnapshot={snapshot}
@@ -277,6 +287,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="licenses"
           title="Licenses"
           accent="from-violet-500 to-violet-600"
           originalSnapshot={snapshot}
@@ -286,6 +297,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="certifications"
           title="Certifications"
           accent="from-amber-500 to-amber-600"
           originalSnapshot={snapshot}
@@ -295,6 +307,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="work-areas"
           title="Work areas"
           accent="from-blue-500 to-blue-600"
           originalSnapshot={snapshot}
@@ -304,6 +317,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="scope"
           title="Scope & duration"
           accent="from-emerald-500 to-emerald-600"
           originalSnapshot={snapshot}
@@ -313,6 +327,7 @@ export default function ProfileV2Page() {
         />
 
         <EditableSection
+          id="capacity"
           title="Capacity & agencies"
           accent="from-violet-500 to-violet-600"
           originalSnapshot={snapshot}
@@ -329,6 +344,8 @@ export default function ProfileV2Page() {
           readView={<NotificationsRead profile={profile} />}
           renderEditor={(s) => <NotificationsEditor snapshot={s} />}
         />
+
+        <AccountSection account={profile.account ?? null} />
       </main>
     </div>
   );
@@ -348,6 +365,7 @@ export default function ProfileV2Page() {
 // ---------------------------------------------------------------------------
 
 function EditableSection({
+  id,
   title,
   accent,
   originalSnapshot,
@@ -355,6 +373,8 @@ function EditableSection({
   readView,
   renderEditor,
 }: {
+  /** Anchor the completeness card's "missing" links jump to. */
+  id?: ProfileSectionId;
   title: string;
   accent: string;
   originalSnapshot: OnboardingSnapshot;
@@ -424,7 +444,10 @@ function EditableSection({
   );
 
   return (
-    <div className="bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 overflow-visible">
+    <div
+      id={id}
+      className="scroll-mt-24 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 overflow-visible"
+    >
       <div className="px-5 py-3.5 bg-gradient-to-r from-slate-50/60 to-white/60 border-b border-slate-100 flex items-center justify-between gap-2.5 rounded-t-2xl">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
@@ -823,7 +846,7 @@ function ProfileStrengthCard({
   const checks = [
     {
       label: "Company identity",
-      done: Boolean(profile.companyName && profile.employeeBand),
+      done: Boolean(profile.companyName?.trim()),
       impact: "Used on bid fact sheets & proposals",
     },
     {
@@ -843,12 +866,12 @@ function ProfileStrengthCard({
     },
     {
       label: "Contract scope & budget band",
-      done: profile.scopeMinUsd !== null || profile.scopeMaxUsd !== null,
+      done: profile.scopeMinUsd !== null && profile.scopeMaxUsd !== null,
       impact: "15% of match score — avoids mismatched bid sizes",
     },
     {
       label: "Licenses & certifications",
-      done: profile.licenses.length > 0 || profile.certifications.length > 0,
+      done: profile.licenses.length > 0 && profile.certifications.length > 0,
       impact: "Unlocks set-asides (SBE/DVBE/DBE) & license gates",
     },
     {
@@ -859,6 +882,9 @@ function ProfileStrengthCard({
   ];
 
   const doneCount = checks.filter((c) => c.done).length;
+  // Same rules the server uses for the percentage, so this list always
+  // accounts for the full gap between the score and 100%.
+  const missing = missingCompletenessItems(profile);
   const pct = Math.min(100, Math.max(0, Math.round(profile.completenessScore)));
 
   return (
@@ -895,6 +921,40 @@ function ProfileStrengthCard({
           style={{ width: `${Math.max(4, pct)}%` }}
         />
       </div>
+
+      {missing.length === 0 ? (
+        <p className="text-xs font-semibold text-emerald-700 mb-4">
+          Nothing is missing. Your profile is complete.
+        </p>
+      ) : (
+        <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 px-4 py-3 mb-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Missing from your profile ({missing.length})
+          </h3>
+          <ul className="mt-2 space-y-1.5">
+            {missing.map((m) => (
+              <li
+                key={m.key}
+                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm"
+              >
+                <span className="text-slate-800">
+                  <span className="text-amber-600 mr-1.5">○</span>
+                  {m.label}
+                  <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                    {" "}· +{Math.max(1, Math.round(m.points))}%
+                  </span>
+                </span>
+                <a
+                  href={`#${m.section}`}
+                  className="text-xs font-semibold text-[#3C89C6] hover:underline shrink-0"
+                >
+                  Add in {m.sectionTitle} →
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
         {checks.map((c) => (
@@ -954,4 +1014,175 @@ function ProfileStrengthCard({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Account — sign-in details and password change. Not part of the matching
+// profile, so it sits outside EditableSection and saves on its own.
+// ---------------------------------------------------------------------------
 
+const accountInputClass =
+  "w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3C89C6] focus:border-transparent transition-colors";
+const accountLabelClass = "block text-sm font-semibold text-slate-700 mb-1.5";
+
+function AccountSection({ account }: { account: FullProfile["account"] }) {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const close = () => {
+    setOpen(false);
+    setCurrent("");
+    setNext("");
+    setConfirm("");
+    setError(null);
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next !== confirm) {
+      setError("The new passwords don't match.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await changePassword(current, next);
+      close();
+      setDone(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Password change failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      id="account"
+      className="scroll-mt-24 bg-white/80 backdrop-blur-sm rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50"
+    >
+      <div className="px-5 py-3.5 bg-gradient-to-r from-slate-50/60 to-white/60 border-b border-slate-100 flex items-center gap-2.5 rounded-t-2xl">
+        <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-slate-500 to-slate-600 flex items-center justify-center text-white shadow-sm shrink-0">
+          <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 8 8">
+            <circle cx="4" cy="4" r="3" />
+          </svg>
+        </span>
+        <h2 className="text-sm font-bold text-slate-900">Account</h2>
+      </div>
+      <div className="p-5 space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+          <Field label="Username" value={account?.username} />
+          <div>
+            <Field label="Email" value={account?.email} />
+            {account && !account.emailVerified && (
+              <p className="text-xs text-amber-700 mt-0.5">Not verified yet</p>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-200/70">
+          <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Password</p>
+          {!open ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setDone(false);
+                  setOpen(true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-[#3C89C6]/60 hover:text-[#3C89C6] transition-colors"
+              >
+                Change password
+              </button>
+              {done && (
+                <span className="text-xs font-semibold text-emerald-700" role="status">
+                  Password changed.
+                </span>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={submit} className="mt-2 space-y-3 max-w-sm">
+              <div>
+                <label htmlFor="account-current-password" className={accountLabelClass}>
+                  Current password
+                </label>
+                <input
+                  id="account-current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={current}
+                  onChange={(e) => setCurrent(e.target.value)}
+                  className={accountInputClass}
+                />
+                <Link
+                  href="/forgot-password"
+                  className="inline-block mt-1 text-xs font-semibold text-[#3C89C6] hover:underline"
+                >
+                  Forgot it? Reset by email
+                </Link>
+              </div>
+              <div>
+                <label htmlFor="account-new-password" className={accountLabelClass}>
+                  New password
+                </label>
+                <input
+                  id="account-new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  value={next}
+                  onChange={(e) => setNext(e.target.value)}
+                  className={accountInputClass}
+                />
+                <p className="text-xs text-slate-500 mt-1">
+                  At least 8 characters, with an uppercase letter, a lowercase letter and a
+                  special character.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="account-confirm-password" className={accountLabelClass}>
+                  Confirm new password
+                </label>
+                <input
+                  id="account-confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                  className={accountInputClass}
+                />
+              </div>
+              {error && (
+                <p className="text-sm text-red-600" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold shadow-sm shadow-emerald-600/25 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                >
+                  {saving ? "Saving…" : "Save new password"}
+                </button>
+                <button
+                  type="button"
+                  onClick={close}
+                  disabled={saving}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
