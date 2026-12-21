@@ -301,6 +301,19 @@ function normalizeText(raw: string): string {
     .trim();
 }
 
+// "Orange Avenue" is not Orange County, so street names are dropped before
+// looking for places. "St. Helena" is the one listed city that looks like one.
+function withoutStreets(raw: string): string {
+  return raw.replace(
+    /\b(?:[A-Z0-9][\w'.]*\s+){1,3}(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|Lane|Ln|Way|Highway|Hwy|Parkway|Pkwy)\b(?!\.?\s+Helena)\.?/gi,
+    " ",
+  );
+}
+
+function hasWord(text: string, word: string): boolean {
+  return new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text);
+}
+
 export function haversineMiles(a: Coord, b: Coord): number {
   const R = 3958.8; // Earth radius in statute miles
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -315,8 +328,9 @@ export function haversineMiles(a: Coord, b: Coord): number {
 }
 
 export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
-  const lower = raw.toLowerCase();
-  const norm = normalizeText(raw);
+  const text = withoutStreets(raw);
+  const lower = text.toLowerCase();
+  const norm = normalizeText(text);
 
   // Strip explicit "<name> county" / "county of <name>" segments before scanning
   // city names so "Palo Alto, Santa Clara County, CA" resolves to Palo Alto
@@ -329,7 +343,7 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
   // 1. Check city match (longest key first so "south san francisco" beats "san francisco")
   const cityKeys = Object.keys(CITIES).sort((a, b) => b.length - a.length);
   for (const city of cityKeys) {
-    if (cityNorm === city || withoutCountyPhrases.includes(city)) {
+    if (cityNorm === city || hasWord(withoutCountyPhrases, city)) {
       const info = CITIES[city];
       return {
         city,
@@ -342,7 +356,7 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
 
   // 2. Check county match
   for (const county of COUNTIES) {
-    if (norm === county.name || lower.includes(county.name)) {
+    if (norm === county.name || hasWord(lower, county.name)) {
       return {
         county,
         isCalifornia: true,
@@ -353,7 +367,7 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
 
   // 3. Check metro/region alias
   for (const [alias, canonical] of Object.entries(REGION_ALIASES)) {
-    if (norm === alias || lower.includes(alias)) {
+    if (norm === alias || hasWord(lower, alias)) {
       return {
         region: canonical,
         isCalifornia: true,
@@ -392,7 +406,7 @@ export function matchWorkAreas(
     };
   }
 
-  const rfpLower = rfpLocation.toLowerCase();
+  const rfpLower = withoutStreets(rfpLocation).toLowerCase();
   const rfpPlace = resolveCaliforniaPlace(rfpLocation);
 
   let best: GeoMatchResult | null = null;
@@ -544,6 +558,35 @@ export function matchWorkAreas(
     score: 0,
     detail: `${rfpLocation} is outside your listed work areas.`,
   };
+}
+
+// Postal codes and names of the other states. Nevada is left out of the names
+// because it's also a California county; "NV" still counts.
+const OTHER_STATE =
+  /,\s*(?!CA\b)(?:A[KLRZ]|C[OT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b|\b(?:Arizona|Oregon|Washington|Texas|Ohio|Hawaii|Utah|Idaho|Colorado|Florida|New York|Virginia)\b/;
+
+/**
+ * Whether the text says where the work is, precisely enough to call it outside
+ * someone's work areas. "California", "City Hall" and street names don't.
+ */
+export function isPlaceable(location: string): boolean {
+  const place = resolveCaliforniaPlace(location);
+  return Boolean(place.city || place.county || place.region) || OTHER_STATE.test(location);
+}
+
+/**
+ * The location to match on. When the RFP's own location can't be placed, a city
+ * or county agency tells us where it is. Null when nothing does.
+ */
+export function matchableLocation(
+  location: string | null | undefined,
+  agency: string | null | undefined,
+): string | null {
+  if (location && isPlaceable(location)) return location;
+  if (agency && /\b(?:city|town|county) of\b|\bcounty\b/i.test(agency) && isPlaceable(agency)) {
+    return agency;
+  }
+  return null;
 }
 
 /**

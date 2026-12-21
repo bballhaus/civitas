@@ -158,6 +158,28 @@ def extract_location(title: str, description: str, agency: str) -> str:
     return "California"
 
 
+_STREET_RE = re.compile(
+    r"\b(?:[A-Z0-9][\w'.]*\s+){1,3}(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|"
+    r"Drive|Dr|Lane|Ln|Way|Highway|Hwy|Parkway|Pkwy)\b(?!\.?\s+Helena)\.?",
+    re.IGNORECASE,
+)
+
+
+def _names_a_place(text: str) -> bool:
+    """Whether extracted location text names a city, county or state.
+
+    PDF extraction also returns street intersections and building names, which
+    can't be matched to a contractor's work areas.
+    """
+    if re.search(r",\s*(?:[A-Z]{2}\b|California\b)", text) or re.search(r"\bCounty\b", text):
+        return True
+    rest = _STREET_RE.sub(" ", text)  # "Orange Avenue" is not Orange County
+    return any(
+        re.search(rf"\b{re.escape(name)}\b", rest, re.IGNORECASE)
+        for name in (*CA_CITIES, *CA_COUNTIES)
+    )
+
+
 # ---------------------------------------------------------------------------
 # Industry inference
 # ---------------------------------------------------------------------------
@@ -334,8 +356,10 @@ def normalize_event(
     work_location = raw.raw_metadata.get("work_location")
     if work_location and "," in work_location:
         location = work_location
-    elif extraction and extraction.location_details:
-        location = extraction.location_details[0]
+    elif extraction and (
+        place := next((d for d in extraction.location_details if _names_a_place(d)), None)
+    ):
+        location = place
     else:
         location = extract_location(raw.title, raw.description, raw.issuing_agency)
 

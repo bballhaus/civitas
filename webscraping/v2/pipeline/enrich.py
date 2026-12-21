@@ -121,7 +121,7 @@ Rules:
 - capabilities_required: Specific skills/services required (e.g. "HVAC maintenance", "software development")
 - contract_value_estimate: Total estimated value as a string. Use null if not mentioned.
 - contract_duration: Duration (e.g. "36 months", "3 years")
-- location_details: Where work is performed (e.g. "Sacramento, CA")
+- location_details: City or county where work is performed, most specific first (e.g. "Sacramento, CA"). Always include the city or county; never a street or building name alone.
 - onsite_required: Whether physical onsite presence is required. null if unclear.
 - key_requirements_summary: 2-3 sentence summary.
 - deliverables: Specific deliverables or services.

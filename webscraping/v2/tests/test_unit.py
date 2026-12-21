@@ -2212,6 +2212,20 @@ class TestScraperOverhaulRegressions:
         assert len(merged[0].mirrored_attachments) == 1
         assert merged[0].mirrored_attachments[0].filename == "rfp.pdf"
 
+    def test_street_names_are_not_locations(self):
+        def location(details, agency="City of San Diego"):
+            raw = RawScrapedEvent(
+                source_id="x", source_event_id="1", source_url="https://example.test",
+                title="Sidewalk repair", issuing_agency=agency,
+            )
+            return normalize_event(raw, AttachmentExtraction(location_details=details)).location
+
+        streets = "Jefferson Street and Rubicon Street"
+        assert location([streets]) == "San Diego, CA"
+        assert location([streets, "Chula Vista, CA"]) == "Chula Vista, CA"
+        assert location(["1200 Orange Avenue"]) == "San Diego, CA"
+        assert location([streets], agency="Department of General Services") == "California"
+
     def test_extract_location_agency_and_expanded_cities(self):
         assert extract_location("HVAC Upgrade", "Replace rooftop units", "City of Palo Alto") == "Palo Alto, CA"
         assert extract_location("Bridge Rehab", "Structural work", "County of Orange") == "Orange County, CA"

@@ -445,3 +445,27 @@ test("license wording kept only in raw still gates and flags", () => {
   assert.deepEqual(without.requirementsToCheck, ["Architect License"]);
   assert.equal(matchV2(makeProfile({ licenses: [license("A")] }), rfp).primeEligible, true);
 });
+
+// ---------------------------------------------------------------------------
+// Locations we can't place
+// ---------------------------------------------------------------------------
+
+test("an unplaceable location isn't scored and doesn't block a hard work area", () => {
+  const area = { kind: "city", name: "San Jose", isHard: true, radiusMiles: null };
+  const profile = makeProfile({ workAreas: [area] as FullProfile["workAreas"] });
+  const at = (location: string, agency: string) => {
+    const m = matchV2(profile, makeRfp({ location, agency }));
+    return { m, score: m.breakdown.find((b) => b.category === "Location")!.score };
+  };
+  const streets = "Jefferson Street and Rubicon Street";
+
+  const unknown = at(streets, "Department of General Services");
+  assert.equal(unknown.score, null);
+  assert.equal(unknown.m.primeEligible, true);
+  assert.deepEqual(unknown.m.requirementsToCheck, [`Work location: ${streets}`]);
+
+  assert.equal(at(streets, "City of San Jose").score, 1);
+  const elsewhere = at(streets, "City of San Diego");
+  assert.equal(elsewhere.score, 0);
+  assert.equal(elsewhere.m.primeEligible, false);
+});

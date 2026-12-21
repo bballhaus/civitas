@@ -35,7 +35,7 @@ import {
   requiredLicenses,
 } from "@/lib/license-classes";
 import type { FullProfile } from "@/db/queries/profile";
-import { isWithinHardWorkAreas, matchWorkAreas } from "@/lib/geo-matching";
+import { isWithinHardWorkAreas, matchWorkAreas, matchableLocation } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
 import {
   lookupNaicsSimilarity,
@@ -244,7 +244,10 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
   const hardAreas = profile.workAreas.filter((w) => w.isHard);
   if (hardAreas.length > 0 && rfp.location) {
-    if (!isWithinHardWorkAreas(rfp.location, hardAreas)) {
+    // A location we can't place isn't proof it's outside; findRequirementsToCheck
+    // flags it instead.
+    const location = matchableLocation(rfp.location, rfp.agency);
+    if (location && !isWithinHardWorkAreas(location, hardAreas)) {
       failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
     }
   }
@@ -299,7 +302,14 @@ function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string
   const licenses = rawLicenseRequirements(rfp.raw).filter(
     (req) => parseLicenseClasses(req).length === 0,
   );
-  return [...new Set([...licenses, ...certs, ...setAsides])];
+  const location =
+    rfp.location &&
+    profile.workAreas.some((w) => w.isHard) &&
+    !matchWorkAreas(rfp.location, profile.workAreas).matched &&
+    !matchableLocation(rfp.location, rfp.agency)
+      ? [`Work location: ${rfp.location}`]
+      : [];
+  return [...new Set([...licenses, ...certs, ...setAsides, ...location])];
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +635,15 @@ function scoreLocation(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
   if (profile.workAreas.length === 0) {
     return neutral("Location", "No work areas defined on profile.");
   }
-  const geo = matchWorkAreas(rfp.location, profile.workAreas);
+  // Try the stated location first: "California" can still match a statewide area.
+  let geo = matchWorkAreas(rfp.location, profile.workAreas);
+  if (!geo.matched) {
+    const location = matchableLocation(rfp.location, rfp.agency);
+    if (!location) {
+      return neutral("Location", `Couldn't tell which city or county "${rfp.location}" is in, so it isn't scored.`);
+    }
+    geo = matchWorkAreas(location, profile.workAreas);
+  }
   if (geo.matched && geo.matchedArea) {
     const status: CategoryStatus =
       geo.score >= 0.85 ? "strong" : geo.score >= 0.6 ? "partial" : "weak";
