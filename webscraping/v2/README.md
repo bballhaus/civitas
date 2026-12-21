@@ -133,10 +133,15 @@ fit inside the 15-minute budget:
   ~10 min of headroom.
 - **OpenGov**: 6 events per invocation.
 
-The chain is "chain-first": each invocation dispatches the next batch
-*before* running its scrape, so a Lambda timeout doesn't kill the chain.
-`expected_total` propagates through the chain to stop runaway invocations
-when the listing ends.
+Batches run one at a time per portal. The first batch learns how many events
+the portal has and passes it on as `expected_total`; each batch starts the next
+only if events remain. A batch that errors or returns nothing doesn't end the
+chain, but two in a row do, so a blocked portal isn't retried for its whole
+listing. If a batch is about to hit the Lambda timeout, it hands over to the
+next one 30 seconds before.
+
+Keep the Lambda's reserved concurrency at 10. Without it, `mode=all` can use the
+whole account limit (1,000).
 
 ### Health monitoring
 

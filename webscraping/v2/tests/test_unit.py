@@ -3086,3 +3086,141 @@ class TestLARampScraper:
                      [self._row(url=None)], [self._row(), self._row(rampid=None)]):
             with pytest.raises(RuntimeError):
                 self._run([self._resp(200, rows)])
+
+
+class TestSingleSiteChain:
+    """Each batch starts the next one only when there is more to scrape."""
+
+    class _Context:
+        function_name = "civitas-rfp-scraper"
+
+        def __init__(self, seconds_left=900):
+            self.seconds_left = seconds_left
+
+        def get_remaining_time_in_millis(self):
+            return self.seconds_left * 1000
+
+    def _run_chain(self, scrape, event, seconds_left=900):
+        """Follow a chain to its end. Returns the offsets scraped, in order.
+
+        `scrape(offset, size)` returns (events_scraped, total) or raises.
+        """
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.deploy import lambda_handler
+        from webscraping.v2.orchestrator import runner
+
+        queue, offsets, started_early = [event], [], []
+
+        async def fake_batch(site_id, batch_offset, batch_size, skip_enrich):
+            started_early.extend(queue)
+            offsets.append(batch_offset)
+            scraped, total = scrape(batch_offset, batch_size)
+            return {"events_scraped": scraped, "total_events": total}
+
+        loop = asyncio.new_event_loop()
+        try:
+            with mock.patch.object(runner, "run_site_batch", fake_batch), \
+                 mock.patch.object(lambda_handler, "_invoke_async",
+                                   side_effect=lambda c, p: queue.append(p)), \
+                 mock.patch("asyncio.get_event_loop", return_value=loop):
+                while queue:
+                    lambda_handler.handler(queue.pop(0), self._Context(seconds_left))
+                    assert len(queue) <= 1
+                    assert len(offsets) < 200, "runaway chain"
+        finally:
+            loop.close()
+        assert started_early == [], "a batch was started before the last one ended"
+        return offsets
+
+    @staticmethod
+    def _portal(total):
+        return lambda offset, size: (max(0, min(size, total - offset)), total)
+
+    def _event(self, site_id="planetbids_san_diego", size=5, **extra):
+        return {"site_id": site_id, "batch_offset": 0, "batch_size": size, **extra}
+
+    @pytest.mark.parametrize("total,runs", [(0, 1), (3, 1), (5, 1), (7, 2), (36, 8)])
+    def test_runs_match_the_listing(self, total, runs):
+        offsets = self._run_chain(self._portal(total), self._event())
+        assert offsets == [i * 5 for i in range(runs)]
+
+    def test_cal_eprocure_covers_every_event(self):
+        offsets = self._run_chain(self._portal(530), self._event("caleprocure", 15))
+        assert offsets == list(range(0, 530, 15))
+
+    def test_partly_failed_batch_does_not_shift_the_next_one(self):
+        offsets = self._run_chain(lambda o, s: (3, 20), self._event())
+        assert offsets == [0, 5, 10, 15]
+
+    def test_one_bad_batch_is_skipped(self):
+        def scrape(offset, size):
+            if offset == 5:
+                raise RuntimeError("page crashed")
+            if offset == 15:
+                return 0, 0  # portal briefly blocked us
+            return 5, 30
+        assert self._run_chain(scrape, self._event()) == [0, 5, 10, 15, 20, 25]
+
+    def test_two_bad_batches_in_a_row_stop_the_chain(self):
+        def scrape(offset, size):
+            if offset >= 10:
+                raise RuntimeError("login rejected")
+            return 5, 600
+        assert self._run_chain(scrape, self._event()) == [0, 5, 10, 15]
+
+    def test_portal_that_never_works_gets_two_tries(self):
+        def scrape(offset, size):
+            raise RuntimeError("down")
+        assert self._run_chain(scrape, self._event()) == [0, 5]
+
+    def test_opengov_over_report_stops_after_open_bids(self):
+        # Says 1,424, but only the first 15 are open.
+        scrape = lambda o, s: (max(0, min(s, 15 - o)), 1424)
+        assert self._run_chain(scrape, self._event("opengov_pasadena", 6)) == [0, 6, 12, 18, 24]
+
+    def test_over_report_is_capped(self):
+        offsets = self._run_chain(lambda o, s: (s, 1424), self._event("opengov_pasadena", 6))
+        assert offsets == list(range(0, 60, 6))
+
+    def test_caller_can_stop_early(self):
+        offsets = self._run_chain(self._portal(100), self._event(expected_total=10))
+        assert offsets == [0, 5]
+
+    def _slow_batch(self, event, fail=False):
+        """Run one batch that outlasts its handover time."""
+        import asyncio
+        import time
+        import unittest.mock as mock
+        from webscraping.v2.deploy import lambda_handler
+        from webscraping.v2.orchestrator import runner
+
+        fired, fired_while_running = [], []
+
+        async def slow(**kwargs):
+            time.sleep(0.3)  # blocks the event loop, as enrichment does
+            fired_while_running.extend(fired)
+            if fail:
+                raise RuntimeError("too slow")
+            return {"events_scraped": 5, "total_events": 50}
+
+        loop = asyncio.new_event_loop()
+        try:
+            with mock.patch.object(runner, "run_site_batch",
+                                   lambda site_id, **kw: slow(**kw)), \
+                 mock.patch.object(lambda_handler, "_invoke_async",
+                                   side_effect=lambda c, p: fired.append(p)), \
+                 mock.patch("asyncio.get_event_loop", return_value=loop):
+                lambda_handler.handler(
+                    event, self._Context(lambda_handler.CHAIN_HANDOVER_SECONDS + 0.05))
+        finally:
+            loop.close()
+        assert len(fired_while_running) == 1  # not just once the batch ended
+        return fired
+
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_slow_batch_hands_over_once_before_timeout(self, fail):
+        fired = self._slow_batch(self._event(expected_total=50), fail)
+        assert [p["batch_offset"] for p in fired] == [5]
+        assert fired[0]["expected_total"] == 50
+        assert fired[0]["failed_batches"] == 1
