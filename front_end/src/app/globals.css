@@ -339,6 +339,11 @@ html.dark .text-orange-800 {
   color: #fcd34d !important;
 }
 
+/* Keep dark text on bright amber-400 badges (e.g. moderate MatchBadge) */
+html.dark .bg-amber-400.text-amber-900 {
+  color: #451a03 !important;
+}
+
 html.dark .text-red-500,
 html.dark .text-red-600,
 html.dark .text-red-700,
