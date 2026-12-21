@@ -8,6 +8,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { db } from "../client";
+import { computeCompletenessScore as scoreCompleteness } from "@/lib/profile-completeness";
 import {
   profiles,
   specialties,
@@ -369,47 +370,11 @@ export async function removeAgencyRelationship(
 /**
  * % of weighted profile fields populated. Drives the "X% complete" gauge
  * on the profile page and signals to the matcher when a profile is too thin
- * to score reliably.
- *
- * Weights match the matching algorithm — fields the matcher cares most about
- * count more toward completeness.
+ * to score reliably. The rules live in lib/profile-completeness.ts so the
+ * profile page can list the missing fields from the same source.
  */
-const COMPLETENESS_WEIGHTS = {
-  companyName: 5,
-  specialties: 25, // single biggest signal in the matcher
-  capabilities: 15,
-  licenses: 10,
-  certifications: 10,
-  workAreas: 10,
-  agencyRelationships: 10,
-  scopeRange: 5, // both min and max set
-  durationPref: 3,
-  complexityPref: 3,
-  primeVsSub: 2,
-  govExperience: 2,
-  naicsCodes: 5,
-} as const;
-
-const TOTAL_WEIGHT = Object.values(COMPLETENESS_WEIGHTS).reduce((a, b) => a + b, 0);
-
 export function computeCompletenessScore(profile: FullProfile): number {
-  let earned = 0;
-
-  if (profile.companyName?.trim()) earned += COMPLETENESS_WEIGHTS.companyName;
-  if (profile.specialties.length > 0) earned += COMPLETENESS_WEIGHTS.specialties;
-  if (profile.capabilities.length > 0) earned += COMPLETENESS_WEIGHTS.capabilities;
-  if (profile.licenses.length > 0) earned += COMPLETENESS_WEIGHTS.licenses;
-  if (profile.certifications.length > 0) earned += COMPLETENESS_WEIGHTS.certifications;
-  if (profile.workAreas.length > 0) earned += COMPLETENESS_WEIGHTS.workAreas;
-  if (profile.agencyRelationships.length > 0) earned += COMPLETENESS_WEIGHTS.agencyRelationships;
-  if (profile.scopeMinUsd != null && profile.scopeMaxUsd != null) earned += COMPLETENESS_WEIGHTS.scopeRange;
-  if (profile.durationPref) earned += COMPLETENESS_WEIGHTS.durationPref;
-  if (profile.complexityPref) earned += COMPLETENESS_WEIGHTS.complexityPref;
-  if (profile.primeVsSub && profile.primeVsSub.length > 0) earned += COMPLETENESS_WEIGHTS.primeVsSub;
-  if (profile.govExperience && profile.govExperience.length > 0) earned += COMPLETENESS_WEIGHTS.govExperience;
-  if (profile.naicsCodes && profile.naicsCodes.length > 0) earned += COMPLETENESS_WEIGHTS.naicsCodes;
-
-  return Math.round((earned / TOTAL_WEIGHT) * 100);
+  return scoreCompleteness(profile);
 }
 
 /**

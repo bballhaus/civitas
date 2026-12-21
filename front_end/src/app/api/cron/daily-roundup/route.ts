@@ -15,7 +15,7 @@
 // not user-authenticated — it has to act on behalf of every opted-in user.
 
 import { NextResponse } from "next/server";
-import { and, eq, gte, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db/client";
 import { matchState, profiles, rfpCache, users } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
@@ -23,6 +23,8 @@ import { matchV2 } from "@/lib/matching-v2";
 import { sendDailyRoundupEmail, type RoundupRfp } from "@/lib/email";
 import { notWithdrawnClause, visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 import { recordError } from "@/lib/event-log";
+import { signUnsubscribeToken } from "@/lib/auth";
+import { retryPendingDeletions } from "@/lib/account-deletion";
 
 const DIGEST_HOUR = 7; // 7am local
 const DEDUPE_HOURS = 23; // belt-and-suspenders against duplicate firings
@@ -72,7 +74,11 @@ export async function POST(request: Request) {
   // instead of a blank 500. Vercel's default 500 is content-length: 0,
   // which is impossible to debug from the EventBridge/Lambda side.
   try {
-    return await runRoundup();
+    // Roundups go out first: they are tied to each user's local 7am hour
+    // and a missed hour is not made up later.
+    const response = await runRoundup();
+    await retryDeletionsAfterRoundup();
+    return response;
   } catch (err) {
     console.error("[cron/daily-roundup] handler crashed:", err);
     const message = err instanceof Error ? err.message : String(err);
@@ -87,6 +93,21 @@ export async function POST(request: Request) {
       { error: "Internal error", message },
       { status: 500 },
     );
+  }
+}
+
+// This is the only scheduled hook the app has, so it also finishes account
+// deletions whose file cleanup failed when they were requested. It runs
+// after the roundup, is bounded (see retryPendingDeletions) and never
+// throws, so cleanup can neither delay nor fail the emails.
+async function retryDeletionsAfterRoundup(): Promise<void> {
+  try {
+    const result = await retryPendingDeletions();
+    if (result.finished + result.failed + result.skipped > 0) {
+      console.log("[cron/daily-roundup] pending account deletions:", result);
+    }
+  } catch (err) {
+    console.error("[cron/daily-roundup] pending-deletion retry crashed:", err);
   }
 }
 
@@ -106,7 +127,7 @@ async function runRoundup() {
     })
     .from(profiles)
     .innerJoin(users, eq(users.id, profiles.userId))
-    .where(eq(profiles.dailyRoundupEnabled, true));
+    .where(and(eq(profiles.dailyRoundupEnabled, true), isNull(users.deletionRequestedAt)));
 
   const due: DueCandidate[] = [];
   for (const c of candidates) {
@@ -186,7 +207,12 @@ async function runRoundup() {
       detailUrl: `${origin}/matches/${encodeURIComponent(rfp.id)}`,
     }));
 
-    const ok = await sendDailyRoundupEmail(c.email, items, origin);
+    const ok = await sendDailyRoundupEmail(
+      c.email,
+      items,
+      origin,
+      await signUnsubscribeToken(c.userId),
+    );
     if (!ok) continue;
 
     await db

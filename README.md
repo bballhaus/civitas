@@ -75,7 +75,8 @@ civitas/
 
 | Control | Implementation |
 |---------|---------------|
-| Authentication | JWT in HttpOnly/Secure/SameSite=Strict cookies (7-day expiry) |
+| Authentication | JWT in HttpOnly/Secure/SameSite=Strict cookies (7-day expiry). Each token carries the user's `session_version`, so a password change, reset or "sign out everywhere" ends every other session |
+| Account self-service | Change email (confirmed by link), download my data, delete account (files purged from S3, then rows removed) |
 | Password hashing | bcrypt (12 rounds) |
 | CSP | Nonce-based script-src (no `unsafe-inline` or `unsafe-eval`) |
 | Rate limiting | Per-route sliding window: 5 req/15min on login and signup, 3/15min on password reset, 5/15min per IP and 3/15min per address on verification resend. The edge proxy also caps `/api/auth/*` at 10/min and `/api/profile/extract` at 5/min per IP |

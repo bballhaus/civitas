@@ -124,6 +124,8 @@ kept for context; `[ ]` items are open.
 - [x] **Profile completeness indicator** — `/profile/v2` now renders a
       **Profile Completeness & Match Strength** breakdown card explaining
       what's filled, what's missing, and how each field affects match accuracy.
+      Each missing field shows the points it would add and links to its
+      section (`lib/profile-completeness.ts`).
 - [x] **Per-field provenance in `/profile/v2`** — wired `/api/profile/provenance`
       into `/profile/v2` so accepted claims show their source document link
       and verbatim snippet.

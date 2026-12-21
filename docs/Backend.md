@@ -31,7 +31,7 @@ Lambda container — see
 ```
 front_end/src/
 ├── app/api/                          # Route handlers
-│   ├── auth/                         # login, signup, resend-verification, logout, me, verify-email, forgot-password, reset-password, change-password
+│   ├── auth/                         # login, signup, resend-verification, verify-email, logout, logout-all, me, forgot-password, reset-password, change-password, change-email, confirm-email-change, export, delete-account
 │   ├── onboarding/                   # state (write step / finalize)
 │   ├── profile/                      # full profile + per-entity routes:
 │   │   ├── route.ts                  # GET, PATCH whole profile
@@ -100,11 +100,16 @@ front_end/src/
   `POST /api/auth/resend-verification/` re-sends the same link, keyed on
   the `signupId` that signup returned. Setting
   `SKIP_EMAIL_VERIFICATION=true` creates the user immediately instead.
-- Signup, login, verify-email and change-password read and write
-  Postgres. Forgot-password and reset-password still use the legacy S3
-  store (`system/email-index.json` and `users/{username}.json`), which
-  nothing writes to at signup any more. See
-  [Security § Password Reset](Security.md#password-reset).
+- Every auth route reads and writes Postgres. Password reset and email
+  change use single-use tokens in `account_tokens` (only the SHA-256 is
+  stored). Login accepts a username or the account's email.
+- Each session JWT carries the `users.session_version` it was issued
+  under, and `getAuthenticatedUser` checks it against the row on every
+  request. See [Security § Session Revocation](Security.md#session-revocation).
+- Account deletion is in `lib/account-deletion.ts`: close the account,
+  purge its S3 files, then delete the row. A purge that fails is
+  retried by the hourly `/api/cron/daily-roundup/` run. See
+  [Security § Account Self-Service](Security.md#account-self-service).
 
 ### Rate Limiting
 
@@ -199,8 +204,8 @@ S3 (civitas-ai, us-east-1; SSE-S3, versioned, public access blocked)
 │                                        # scraper-side state; see webscraping/v2/README.md
 ├── metrics/aggregate/latest.json        # current KPI snapshot
 ├── metrics/aggregate/daily/{YYYY-MM-DD}.json   # per-day archive
-├── users/{username}.json                # legacy per-user JSON (v1 contracts, password-reset tokens)
-└── system/email-index.json              # legacy email → username index (read by password reset and the SES webhook)
+├── users/{username}.json                # legacy per-user JSON (v1 contracts, legacy generated docs); purged on account deletion
+└── system/email-index.json              # legacy email → username index (read by the SES webhook; entry removed on account deletion)
 
 DynamoDB (us-east-1, PAY_PER_REQUEST, SSE + PITR)
 ├── civitas-kpi-events   # raw append-only event log; TTL 90 days
@@ -240,7 +245,13 @@ columns added since the original spec:
   `user_count`). Displayed scores still use the fixed `WEIGHTS` in
   `lib/matching-v2.ts`.
 
-There are 14 migrations (`0000` through `0013`) in
+- `account_tokens`, `users.session_version` (migration 0014) and
+  `users.deletion_requested_at` (migration 0015) — single-use emailed
+  tokens for password reset and email change, the counter that revokes
+  sessions, and the marker for an account that is closed and waiting
+  for its files to be purged.
+
+There are 16 migrations (`0000` through `0015`) in
 `front_end/src/db/migrations/`.
 
 ### Caching
@@ -264,12 +275,18 @@ There are 14 migrations (`0000` through `0013`) in
 | POST | `/api/auth/signup/` | No | Write `pending_users`, send verification email. Returns `202` with `{ pending, signupId, email, emailSent }` |
 | POST | `/api/auth/resend-verification/` | No | Body `{ signupId }`. Re-sends the same link and, on a successful send, restarts the 24-hour expiry. `404` if the attempt is gone or expired, `502` if the send fails |
 | GET | `/api/auth/verify-email/` | Token | Promote `pending_users` → `users`, set JWT cookie, redirect to `/onboarding` |
-| POST | `/api/auth/login/` | No | Authenticate, set JWT cookie |
+| POST | `/api/auth/login/` | No | Authenticate with username or email, set JWT cookie |
 | POST | `/api/auth/logout/` | Cookie | Clear JWT cookie |
 | GET | `/api/auth/me/` | Cookie | Current user (`?include_profile=1` for full profile + pipeline buckets) |
-| POST | `/api/auth/change-password/` | Cookie | Requires current password |
-| POST | `/api/auth/forgot-password/` | No | Create reset token + email (legacy S3 user store) |
-| POST | `/api/auth/reset-password/` | Token | Validate and apply new password (legacy S3 user store) |
+| POST | `/api/auth/change-password/` | Cookie | Requires current password; signs out other sessions |
+| POST | `/api/auth/forgot-password/` | No | Create reset token (`account_tokens`) + email |
+| POST | `/api/auth/reset-password/` | Token | Redeem the token, apply new password, sign out all sessions |
+| POST | `/api/auth/logout-all/` | Cookie | Sign out of all devices (bumps `users.session_version`) |
+| POST | `/api/auth/change-email/` | Cookie | Requires current password; emails a confirmation link to the new address |
+| POST | `/api/auth/confirm-email-change/` | Token | Apply the email change, notify the old address (GET only redirects to the confirm page) |
+| GET | `/api/auth/export/` | Cookie | Download the account's data as JSON |
+| POST | `/api/auth/delete-account/` | Cookie | Requires current password; closes the account, purges its S3 files (all versions), then deletes its rows. 202 if file cleanup is pending |
+| POST | `/api/email/unsubscribe/` | Token | Turn off the daily roundup from the email's signed link (GET only redirects to the confirm page) |
 
 Signup, login, `me` and resend-verification responses set
 `Cache-Control: no-store`.

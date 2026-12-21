@@ -39,9 +39,11 @@ front_end/src/
 │   ├── page.tsx                      # Public landing page; signed-in visitors are redirected to /home
 │   ├── layout.tsx                    # Root layout (fonts, global CSS, KpiInit; reads headers so the CSP nonce applies)
 │   ├── globals.css                   # Tailwind import + dark-mode overrides
-│   ├── login/page.tsx                # Login form
+│   ├── login/page.tsx                # Login form (username or email)
 │   ├── signup/page.tsx               # Registration + password rules + "check your inbox" notice
 │   ├── forgot-password/, reset-password/  # Password reset flow
+│   ├── confirm-email-change/, unsubscribe/ # Confirm pages for emailed links (the change is a POST from a button)
+│   ├── terms/, privacy/              # Legal pages (components/LegalPage.tsx, lib/legal.ts)
 │   ├── onboarding/                   # Guided wizard: 9 input steps + a review step (page.tsx + Steps.tsx + commit.tsx + types.ts)
 │   ├── home/page.tsx                 # Overview (tracker counters + mini calendar + deadlines)
 │   ├── matches/page.tsx              # v2 match list (cards, paging, save / feedback, impression logging)
@@ -50,6 +52,7 @@ front_end/src/
 │   ├── matches/[rfpId]/BidStudio.tsx # Bid / no-bid plan, proposal draft, form auto-fill packet
 │   ├── tracker/page.tsx              # Bidding pipeline + FullCalendar + tasks
 │   ├── profile/v2/page.tsx           # v2 profile editor (section-by-section, reuses onboarding widgets)
+│   ├── profile/v2/AccountSection.tsx # Account: email, password, sign out everywhere, data export, delete account
 │   ├── contracts/page.tsx            # v2 contracts list + multi-file upload
 │   ├── contracts/[id]/review/page.tsx # v2 claim review (accept / edit / reject)
 │   ├── admin/kpis/page.tsx           # Admin KPI dashboard (snapshot + timeseries + drill-down)
@@ -69,8 +72,10 @@ front_end/src/
 │   ├── config.ts                     # Typed access to civitas.config.json
 │   ├── s3.ts, dynamodb.ts            # AWS clients (lazy singleton)
 │   ├── email.ts                      # Resend wrapper + dev console fallback
-│   ├── email-index.ts                # Legacy S3 email → username index (read by forgot-password and the SES webhook)
-│   ├── user-data.ts                  # Legacy S3 user JSON (users/{username}.json): password-reset tokens, legacy contracts, legacy generated docs
+│   ├── email-index.ts                # Legacy S3 email → username index (read by the SES webhook; entry removed on account deletion)
+│   ├── user-data.ts                  # Legacy S3 user JSON (users/{username}.json): legacy contracts, legacy generated docs; read by the data export
+│   ├── account-deletion.ts           # Close an account, purge its S3 files, delete its rows; retry queue for failed purges
+│   ├── profile-completeness.ts       # Completeness rules: the score and the list of missing fields (pure, shared by server and page)
 │   ├── contract-storage.ts           # Legacy S3 contract CRUD (/api/contracts, /api/contracts/[id])
 │   ├── contract-pipeline-v2.ts       # v2 classifier → extractor pipeline writing into Postgres claims
 │   ├── profile-storage.ts            # Legacy S3 profile aggregation from legacy contracts
@@ -126,14 +131,17 @@ front_end/src/
 
 ### Landing (`/`)
 
-Public marketing page (`app/page.tsx`): headline, an example match
-card, and a three-step explanation, with links to `/signup` and
-`/login`. It is a server component. If the request carries a valid
+Public marketing page (`app/page.tsx`): headline ("Less time
+searching. More time building."), an example match card, the four
+steps of winning public work with the first marked as Civitas's, a
+three-step explanation, quotes from contractors, and a sign-up
+banner. It links to `/signup` and `/login`, and the footer links to
+`/privacy` and `/terms`. It is a server component. If the request carries a valid
 session cookie it redirects to `/home`.
 
 ### Authentication
 
-**Login** (`/login`): username/password form. On success the server
+**Login** (`/login`): username-or-email and password form. On success the server
 sets a JWT in the `civitas_session` cookie (`HttpOnly`,
 `SameSite=Strict`, and `Secure` in production). The page then calls
 `GET /api/onboarding/state/` and sends the user to `/onboarding` if
@@ -151,12 +159,18 @@ Resend button with a 60-second cooldown
 Clicking the emailed link (`GET /api/auth/verify-email`) promotes the
 pending row into `users`, sets the cookie, and redirects to
 `/onboarding`. With `SKIP_EMAIL_VERIFICATION=true` the account is
-created immediately and the page goes straight to `/onboarding`.
+created immediately and the page goes straight to `/onboarding`. The
+form links to the Terms of Service and Privacy Policy.
 
 **Forgot / reset password** (`/forgot-password`, `/reset-password`):
-email form, then a new-password form reached from the emailed link.
-See [Key Features § 7](Key-Features) for how the two API routes store
-the token.
+email form, then a new-password form reached from the emailed link
+(`/reset-password?token=...`). A successful reset signs the account
+out everywhere. See [Key Features § 7](Key-Features).
+
+**Confirm pages** (`/confirm-email-change`, `/unsubscribe`): reached
+from emailed links. Each shows a button, and the change is made by a
+POST when it is pressed, because mail scanners fetch links on their
+own.
 
 ### Onboarding (`/onboarding`)
 
@@ -244,7 +258,12 @@ onboarding wizard uses, in deferred mode, so nothing is written until
 Save (`commitDraft` in `app/onboarding/commit.tsx`). Sections:
 Identity, Specialties, Capabilities, NAICS codes, Licenses,
 Certifications, Work areas, Scope & duration, Capacity & agencies,
-Notifications (daily roundup). A profile-strength card lists accepted
+Notifications (daily roundup), Account (`AccountSection.tsx`: change
+email, change password, sign out everywhere, download my data, delete
+account). The completeness card lists each missing field with the
+points it would add and a link that jumps to its section
+(`missingCompletenessItems` in `lib/profile-completeness.ts`, the same
+rules the server scores with). A profile-strength card lists accepted
 claims from uploaded documents with links back to their review page
 (`GET /api/profile/provenance/`). Header links go to `/contracts` and
 `/onboarding?edit=true`. The vendor-fingerprint endpoint
@@ -279,14 +298,19 @@ lists every `route.ts` and the HTTP methods it exports. See
 
 | Surface | Route | Methods | Notes |
 |---|---|---|---|
-| Auth | `/api/auth/login` | POST | Sets the session cookie |
+| Auth | `/api/auth/login` | POST | Username or email; sets the session cookie |
 | Auth | `/api/auth/signup` | POST | Writes `pending_users`, sends verification email; returns `signupId` |
 | Auth | `/api/auth/resend-verification` | POST | Re-sends the same link for a `signupId`; rate-limited per IP and per email |
 | Auth | `/api/auth/verify-email` | GET | Promotes the pending row, sets the cookie, redirects to `/onboarding` |
 | Auth | `/api/auth/logout` | POST | Clears the cookie |
 | Auth | `/api/auth/me` | GET | User + pipeline snapshot; `?include_profile=1` adds the full profile |
-| Auth | `/api/auth/forgot-password`, `/api/auth/reset-password` | POST | Reset flow (still S3-backed, see Key Features § 7) |
-| Auth | `/api/auth/change-password` | POST | Authenticated; Postgres-backed |
+| Auth | `/api/auth/forgot-password`, `/api/auth/reset-password` | POST | Reset flow with a single-use token in `account_tokens`; a reset signs out all sessions |
+| Auth | `/api/auth/change-password` | POST | Needs the current password; signs out other sessions |
+| Auth | `/api/auth/logout-all` | POST | Sign out of all devices |
+| Auth | `/api/auth/change-email`, `/api/auth/confirm-email-change` | POST | Request an email change (needs the password), then confirm it from the emailed link |
+| Auth | `/api/auth/export` | GET | Download the account's data as JSON |
+| Auth | `/api/auth/delete-account` | POST | Needs the current password; closes the account, purges files, deletes rows |
+| Email | `/api/email/unsubscribe` | POST | Turn off the daily roundup from the email's signed link |
 | Onboarding | `/api/onboarding/state` | GET, POST | GET returns resume step + snapshot; POST finalizes |
 | Profile (v2) | `/api/profile` | GET, PATCH | Full profile; scalar fields |
 | Profile (v2) | `/api/profile/{specialties,capabilities,licenses,certifications,work-areas,agency-relationships}` | POST | Add a row |

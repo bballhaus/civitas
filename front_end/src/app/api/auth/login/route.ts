@@ -2,7 +2,7 @@
 
 import { NextResponse } from "next/server";
 import { verifyPassword, signJwt, setAuthCookie } from "@/lib/auth";
-import { getUserByUsername } from "@/db/queries/users";
+import { getUserByEmail, getUserByUsername } from "@/db/queries/users";
 import { logSecurityEvent } from "@/lib/security-log";
 import { recordEvent, recordError } from "@/lib/event-log";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -36,8 +36,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = await getUserByUsername(username);
-    if (!user) {
+    // The field accepts a username or the account's email. Username wins if
+    // both could match, so an existing login never changes meaning.
+    const user =
+      (await getUserByUsername(username)) ??
+      (username.includes("@") ? await getUserByEmail(username) : null);
+    // An account that is being deleted is closed; treat it as unknown.
+    if (!user || user.deletionRequestedAt) {
       // Constant-time-ish: don't leak whether the username exists.
       // bcrypt.compare against a dummy hash would be more strictly constant,
       // but the rate limiter mitigates the timing-oracle risk in practice.
@@ -55,7 +60,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
     }
 
-    const token = await signJwt(user.id, user.username);
+    const token = await signJwt(user.id, user.username, user.sessionVersion);
     const response = NextResponse.json(
       { username: user.username },
       { headers: { "Cache-Control": "no-store" } },

@@ -207,7 +207,9 @@ Server: `contract_uploaded`, `contract_deleted`, `contract_updated`,
 ### Account (server)
 
 `login`, `login_failure`, `logout`, `password_change`,
-`password_reset_request`, `password_reset_complete`, `email_verified`.
+`password_reset_request`, `password_reset_complete`, `email_verified`,
+`email_change_requested`, `email_changed`, `sessions_revoked`,
+`data_exported`, `account_deleted`, `roundup_unsubscribed`.
 `login` and `login_failure` have counters; `login` also sets
 `funnel_first_login_at`.
 

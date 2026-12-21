@@ -79,27 +79,34 @@ JWT expiry is 7 days, sourced from `auth.jwtExpiryDays` in `civitas.config.json`
 
 Forgot-password flow with token-based reset:
 1. User submits email to `/api/auth/forgot-password/`
-2. Server generates a `crypto.randomUUID()` token with 1-hour expiry
-3. Email sent via Resend (or logged to console in dev when `RESEND_API_KEY` is unset)
-4. User clicks link to `/reset-password?token=...&username=...`
-5. Server validates token, hashes new password, clears token
+2. Server generates a random 32-byte token with 1-hour expiry and stores only its SHA-256 in `account_tokens`
+3. Email sent via Resend (or logged to console in dev when `RESEND_API_KEY` is unset). The link uses `CIVITAS_APP_ORIGIN`, not the request's Host header
+4. User clicks link to `/reset-password?token=...`
+5. Server redeems the token (single use), hashes the new password, and signs the account out everywhere
 
 The forgot-password route always returns the same success message, so
 it cannot be used to check whether an email is registered.
 
-**Known gap:** both routes still read and write the legacy S3 user
-store. Forgot-password looks the email up in `system/email-index.json`
-and stores the token in `users/{username}.json`; reset-password writes
-the new hash to that same file. Signup and login moved to Postgres, and
-nothing adds new accounts to the S3 index (`registerEmail` in
-`lib/email-index.ts` has no callers). As the code stands, an account
-created through the current signup gets the success message but no
-email, and a reset completed for an older account does not change the
-`users.password_hash` that login checks. Change-password
-(`/api/auth/change-password/`) is Postgres-backed and works. This is
-listed under [Remaining Work](#remaining-work).
+**Files:** `front_end/src/app/api/auth/forgot-password/route.ts`, `reset-password/route.ts`, `front_end/src/db/queries/account-tokens.ts`, `front_end/src/app/forgot-password/page.tsx`, `reset-password/page.tsx`
 
-**Files:** `front_end/src/app/api/auth/forgot-password/route.ts`, `reset-password/route.ts`, `front_end/src/app/forgot-password/page.tsx`, `reset-password/page.tsx`
+### Session Revocation
+
+Session JWTs carry the `users.session_version` they were issued under. `getAuthenticatedUser` looks the user up on every request and rejects a token whose version is stale or whose user no longer exists. The version is bumped by a password change or reset and by "Sign out of all devices" (`/api/auth/logout-all/`), so those end every other session at once. Deleting an account ends its sessions the same way.
+
+### Account Self-Service
+
+From the Account section of the profile page, each gated on the current password where it changes or destroys something:
+- **Change email:** a confirmation link goes to the new address (24-hour, single-use token in `account_tokens`); the address changes only when the button on the confirmation page is pressed, and the old address is notified.
+- **Download my data:** `/api/auth/export/` returns the user's rows as JSON, including match history and named fields from the legacy S3 JSON, without password hashes, tokens or embeddings. The response is streamed and history is read in batches, so its size is not capped by Vercel's 4.5 MB buffered-response limit.
+- **Delete account:** closes the account first (`users.deletion_requested_at`, all sessions ended, no sign-in or password reset), then purges the user's S3 objects, then removes the `users` row (every user-owned table cascades). The bucket is versioned, so the purge lists and deletes every version and delete marker (`purgeObjectVersions` in `lib/s3.ts`); it needs `s3:ListBucketVersions` and `s3:DeleteObjectVersion`, which the app's `civitas-s3-access` policy grants (checked 2026-12-21). Only the account's own prefixes are purged (`uploads/{user_id}/`, its legacy upload prefix, its legacy JSON); recorded keys are never trusted as purge targets. If the purge fails, the request returns 202 and the account stays closed and pending; the hourly `/api/cron/daily-roundup` run retries it after sending roundups, at most 5 accounts and about 20 seconds per run, least recently attempted first (a failed account moves to the back of the queue, so persistent failures cannot starve newer requests). Cleanup runs in a transaction holding a `FOR UPDATE SKIP LOCKED` row lock, so the request and the retry can never clean up the same account at once, and a worker with a stale copy does nothing. The row, and so the username and email, stays reserved until cleanup finishes. An upload that finishes after its account is gone removes its own file. KPI events already written to DynamoDB are not removed.
+
+Any change of credentials (password change or reset, email change) deletes all of the user's outstanding `account_tokens`, so a link issued before the change stops working.
+
+Emailed links that change something (email confirmation, unsubscribe) open a page with a confirm button; the change is a POST. A GET never mutates, because mail scanners and link previews fetch links on their own.
+
+### Unsubscribe
+
+Daily roundup emails carry a signed, non-expiring unsubscribe link (to the `/unsubscribe` confirm page) and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058). The token has a `purpose` claim and no username, so it can never be used as a session.
 
 ### Email Verification
 
@@ -141,8 +148,9 @@ Signup rejects a username or email that already exists in `users`
 constraints in `users` and `pending_users`.
 
 The older S3 index at `system/email-index.json`
-(`front_end/src/lib/email-index.ts`) is no longer written. It is read
-only by the password-reset routes and the SES bounce webhook.
+(`front_end/src/lib/email-index.ts`) gets no new entries. It is read
+only by the SES bounce webhook, and account deletion removes the
+user's entry from it.
 
 **Files:** `front_end/src/app/api/auth/signup/route.ts`, `front_end/src/db/schema.ts`
 
@@ -427,7 +435,6 @@ Unhandled errors in API routes are recorded separately as
 
 | Item | Priority | Notes |
 |------|----------|-------|
-| Password reset on Postgres | High | Forgot / reset-password still use the legacy S3 user store, so resets do not reach accounts or hashes in Postgres. See [Password Reset](#password-reset) |
 | IAM permission scoping | High | CodeBuild/CloudWatch use `Resource: "*"` -- kept for dev, scope before production |
 | Shared rate-limit store | Medium | Both limiters are in-memory per serverless instance; a shared store would make the limits global |
 | Bounce handling on Postgres | Low | The SES webhook updates the legacy S3 record only. Outbound mail is on Resend, which has no webhook wired up here |

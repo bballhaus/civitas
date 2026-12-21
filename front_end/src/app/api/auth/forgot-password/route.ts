@@ -1,6 +1,13 @@
+// Forgot password — Postgres-backed (Architecture-v2 § 11).
+//
+// Issues a single-use reset token (account_tokens) and emails the link.
+// Always answers with the same message so the response does not reveal
+// whether an account exists for the address.
+
 import { NextResponse } from "next/server";
-import { getUserData, saveUserData } from "@/lib/user-data";
-import { checkEmailUniqueness } from "@/lib/email-index";
+import { appOrigin } from "@/lib/auth";
+import { getUserByEmail } from "@/db/queries/users";
+import { createAccountToken } from "@/db/queries/account-tokens";
 import { logSecurityEvent } from "@/lib/security-log";
 import { recordEvent, recordError } from "@/lib/event-log";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -9,6 +16,7 @@ import { sendPasswordResetEmail } from "@/lib/email";
 // 3 reset requests per 15 minutes per IP
 const RESET_MAX = 3;
 const RESET_WINDOW = 15 * 60 * 1000;
+const RESET_TTL_MS = 60 * 60 * 1000; // link is valid for 1 hour
 
 export async function POST(request: Request) {
   const ip = getClientIp(request);
@@ -16,7 +24,7 @@ export async function POST(request: Request) {
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please try again later." },
-      { status: 429, headers: { "Retry-After": String(Math.ceil(rl.resetMs / 1000)) } }
+      { status: 429, headers: { "Retry-After": String(Math.ceil(rl.resetMs / 1000)) } },
     );
   }
 
@@ -31,29 +39,21 @@ export async function POST(request: Request) {
     // Always return success to prevent email enumeration
     const successMsg = "If an account with that email exists, a reset link has been sent.";
 
-    const username = await checkEmailUniqueness(email);
-    if (!username) {
+    const user = await getUserByEmail(email);
+    // No reset for an account that is being deleted.
+    if (!user || user.deletionRequestedAt) {
       return NextResponse.json({ message: successMsg });
     }
 
-    const data = await getUserData(username);
-    if (!data) {
-      return NextResponse.json({ message: successMsg });
-    }
+    const token = await createAccountToken({
+      userId: user.id,
+      purpose: "password_reset",
+      ttlMs: RESET_TTL_MS,
+    });
+    await sendPasswordResetEmail(user.email, token, appOrigin(request));
 
-    // Generate reset token with 1-hour expiry
-    const resetToken = crypto.randomUUID();
-    data.password_reset_token = resetToken;
-    data.password_reset_expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    await saveUserData(username, data);
-
-    // Send password reset email via SES (falls back to console logging if CIVITAS_FROM_EMAIL not set)
-    const host = request.headers.get("host") || "localhost:3000";
-    const proto = request.headers.get("x-forwarded-proto") || "https";
-    await sendPasswordResetEmail(data.email!, username, resetToken, host, proto);
-
-    logSecurityEvent({ type: "password_reset_request", username, ip });
-    void recordEvent(username, "password_reset_request");
+    logSecurityEvent({ type: "password_reset_request", username: user.username, ip });
+    void recordEvent(user.username, "password_reset_request");
 
     return NextResponse.json({ message: successMsg });
   } catch (err) {

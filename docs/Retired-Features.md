@@ -303,12 +303,12 @@ match feedback lives in `match_state`. What still reads or writes the
 per-user S3 JSON blob (`users/{username}.json`, via
 [`lib/user-data.ts`](../front_end/src/lib/user-data.ts)):
 
-- Password reset. `/api/auth/forgot-password` and
-  `/api/auth/reset-password` look the email up in the S3 email index
-  (`system/email-index.json`, via `lib/email-index.ts`) and store the
-  reset token and new hash in the blob. Signup no longer writes that
-  index and login reads Postgres, so this flow has not been ported.
-  See [Key Features § 7](Key-Features).
+- Account export and deletion. `/api/auth/export` includes named
+  fields from the blob in the download, and
+  [`lib/account-deletion.ts`](../front_end/src/lib/account-deletion.ts)
+  purges the blob and removes the address from the S3 email index.
+  Password reset no longer touches it: it moved to Postgres
+  (`account_tokens`) on 2026-12-21.
 - The SES bounce webhook (see above).
 - Legacy generated documents, read as a fallback
   ([`lib/rfp-status.ts`](../front_end/src/lib/rfp-status.ts)).

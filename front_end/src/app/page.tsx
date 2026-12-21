@@ -19,6 +19,21 @@ const STEPS = [
   },
 ];
 
+const PROCESS = ["Find the right RFP", "Submit a proposal", "Win the contract", "Do the work"];
+
+const TESTIMONIALS = [
+  {
+    quote:
+      "The Civitas platform highly automates crucial elements of the business development process, which is critical to the livelihood of contractors supporting state and local government contracts.",
+    who: "Chairman of a state and local government contractor",
+  },
+  {
+    quote:
+      "Unlike most government sites that are cumbersome and hard to figure out, Civitas is useful and user-friendly.",
+    who: "Contractor specializing in state procurement of automotive products",
+  },
+];
+
 const EXAMPLE_ROWS = [
   { label: "Capability", width: "w-[94%]", tone: "bg-emerald-500", detail: "You work in the RFP's primary industry, highway and street construction." },
   { label: "Location", width: "w-full", tone: "bg-emerald-500", detail: "Sacramento County is in your service area." },
@@ -31,7 +46,7 @@ export default async function LandingPage() {
   if (token && (await verifyJwt(token))) redirect("/home");
 
   return (
-    <div className="min-h-screen relative overflow-hidden bg-[#f5f9ff] text-slate-900">
+    <div className="min-h-screen relative overflow-hidden bg-[#f5f9ff] text-[#14304f]">
       <MeshBackground />
       <header className="relative max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -42,7 +57,7 @@ export default async function LandingPage() {
           <Link href="/login" className="px-4 py-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/70 transition-colors">
             Sign in
           </Link>
-          <Link href="/signup" className="px-4 py-2 rounded-lg bg-[#2d6fa0] text-white hover:bg-[#245a83] transition-colors">
+          <Link href="/signup" className="px-4 py-2 rounded-lg bg-[#14304f] text-white hover:bg-[#1d426b] transition-colors">
             Get started
           </Link>
         </nav>
@@ -51,16 +66,21 @@ export default async function LandingPage() {
       <main className="relative max-w-6xl mx-auto px-6">
         <section className="grid lg:grid-cols-[1.05fr_1fr] gap-12 lg:gap-16 items-center pt-14 pb-20 lg:pt-20 lg:pb-28">
           <div>
-            <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] text-balance">
-              Find the government contracts you can actually win.
+            <p className="text-xs sm:text-sm font-semibold uppercase tracking-[0.22em] text-[#5b7ea8]">
+              AI-powered government contract matching
+            </p>
+            <h1 className="mt-4 text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.05]">
+              Less time searching.
+              <br />
+              <span className="text-[#4a78ad]">More time building.</span>
             </h1>
-            <p className="mt-5 text-lg text-slate-600 leading-relaxed max-w-xl">
-              California&apos;s public bids are scattered across dozens of portals. Civitas brings them
-              into one place, scores each against your business, and shows you the reasons.
+            <p className="mt-6 text-lg text-slate-600 leading-relaxed max-w-xl">
+              We do the work so that you can get building. Civitas reads California&apos;s public bid
+              portals every day, matches each contract to your business, and shows you why it fits.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Link href="/signup" className="px-6 py-3 rounded-xl bg-[#2d6fa0] text-white font-semibold shadow-lg shadow-[#3C89C6]/25 hover:bg-[#245a83] transition-colors">
-                Find my matches
+              <Link href="/signup" className="px-6 py-3 rounded-xl bg-[#14304f] text-white font-semibold shadow-lg shadow-[#14304f]/20 hover:bg-[#1d426b] transition-colors">
+                Get building
               </Link>
               <Link href="/login" className="px-6 py-3 rounded-xl bg-white border border-slate-200 font-semibold text-slate-700 hover:border-slate-300 transition-colors">
                 Sign in
@@ -96,18 +116,69 @@ export default async function LandingPage() {
           </figure>
         </section>
 
-        <section className="border-t border-slate-200/80 py-16 grid md:grid-cols-3 gap-10">
-          {STEPS.map((s) => (
-            <div key={s.title}>
-              <h2 className="text-lg font-bold">{s.title}</h2>
-              <p className="mt-2 text-slate-600 leading-relaxed">{s.body}</p>
-            </div>
-          ))}
+        <section className="border-t border-slate-200/80 py-16">
+          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+            Winning public work takes four steps. We take the first one off your plate.
+          </h2>
+          <ol className="mt-8 grid grid-cols-2 md:grid-cols-4 gap-3">
+            {PROCESS.map((step, i) => (
+              <li
+                key={step}
+                className={
+                  i === 0
+                    ? "rounded-xl bg-[#14304f] text-white px-4 py-4"
+                    : "rounded-xl bg-white/70 border border-slate-200 px-4 py-4"
+                }
+              >
+                <p className={`text-xs font-semibold uppercase tracking-[0.18em] ${i === 0 ? "text-[#a9c1dc]" : "text-slate-400"}`}>
+                  {i === 0 ? "Civitas" : "You"}
+                </p>
+                <p className="mt-1 font-bold">{step}</p>
+              </li>
+            ))}
+          </ol>
+          <div className="mt-12 grid md:grid-cols-3 gap-10">
+            {STEPS.map((s) => (
+              <div key={s.title}>
+                <h3 className="text-lg font-bold">{s.title}</h3>
+                <p className="mt-2 text-slate-600 leading-relaxed">{s.body}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="border-t border-slate-200/80 py-16">
+          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">What contractors told us</h2>
+          <div className="mt-8 grid md:grid-cols-2 gap-6">
+            {TESTIMONIALS.map((t) => (
+              <figure key={t.who} className="bg-white rounded-2xl border border-slate-200 p-6">
+                <blockquote className="text-lg leading-relaxed text-slate-700">&ldquo;{t.quote}&rdquo;</blockquote>
+                <figcaption className="mt-4 text-sm font-semibold text-[#5b7ea8]">{t.who}</figcaption>
+              </figure>
+            ))}
+          </div>
+        </section>
+
+        <section className="mb-16 rounded-3xl bg-[#14304f] text-white px-8 py-12 sm:px-12 flex flex-wrap items-center justify-between gap-6">
+          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Sign up for Civitas to get building.</h2>
+          <Link href="/signup" className="px-6 py-3 rounded-xl bg-white text-[#14304f] font-semibold hover:bg-slate-100 transition-colors">
+            Get building
+          </Link>
         </section>
       </main>
 
       <footer className="relative max-w-6xl mx-auto px-6 py-8 text-sm text-slate-500 border-t border-slate-200/80">
-        Civitas, built for small and medium California contractors.
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>Civitas, built for small and medium California contractors.</span>
+          <span className="flex gap-4">
+            <Link href="/privacy" className="hover:underline">
+              Privacy
+            </Link>
+            <Link href="/terms" className="hover:underline">
+              Terms
+            </Link>
+          </span>
+        </div>
       </footer>
     </div>
   );

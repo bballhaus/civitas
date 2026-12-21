@@ -145,7 +145,7 @@ RFPs from different sources have radically different completeness, and matching 
 This section mirrors
 [front_end/src/db/schema.ts](../front_end/src/db/schema.ts) and the
 generated migrations in `front_end/src/db/migrations/` (`0000` through
-`0013`), checked on 2026-12-21. The SQL below is a readable rendering,
+`0015`), checked on 2026-12-21. The SQL below is a readable rendering,
 not the literal migration text. To change the schema, edit `schema.ts`
 and run `npm run db:generate`; then update this section.
 
@@ -174,6 +174,8 @@ header comment.
 | `0011` | `rfp_cache.naics_critiqued_at` |
 | `0012` | `match_impressions`, `match_outcomes` |
 | `0013` | `match_weight_posteriors`, `match_impressions.visit_id` |
+| `0014` | `account_tokens`, `users.session_version` |
+| `0015` | `users.deletion_requested_at` |
 
 ```sql
 -- Created by src/db/migrate.ts before migrations run.
@@ -191,9 +193,25 @@ CREATE TABLE users (
     email           TEXT UNIQUE NOT NULL,
     email_verified  BOOLEAN NOT NULL DEFAULT false,
     password_hash   TEXT NOT NULL,
+    session_version INTEGER NOT NULL DEFAULT 0,  -- added (0014): bumped to sign the user out everywhere; a JWT with an older version is rejected
+    deletion_requested_at TIMESTAMPTZ,           -- added (0015): set when the user deletes the account; the row stays until its S3 files are purged
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- added (0014). Single-use, expiring tokens emailed to an existing user:
+-- password reset links and email-change confirmations. Only the SHA-256
+-- of the token is stored.
+CREATE TABLE account_tokens (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose     TEXT NOT NULL,          -- 'password_reset' | 'email_change'
+    token_hash  TEXT UNIQUE NOT NULL,
+    new_email   TEXT,                   -- email_change only: the address being confirmed
+    expires_at  TIMESTAMPTZ NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_account_tokens_user_purpose ON account_tokens(user_id, purpose);
 
 -- added (0001). Signup attempts that have not clicked the verification
 -- link. On verify, the row is promoted into users in a transaction and
@@ -1479,7 +1497,10 @@ Auth
 POST   /api/auth/signup                  - creates a pending_users row, sends the verification email
 POST   /api/auth/resend-verification     - resend for a pending signup, identified by signupId
 GET    /api/auth/verify-email            - promotes the pending row into users
-POST   /api/auth/login | logout | forgot-password | reset-password | change-password
+POST   /api/auth/login | logout | logout-all | forgot-password | reset-password | change-password
+POST   /api/auth/change-email | confirm-email-change | delete-account   - added: account self-service
+GET    /api/auth/export                  - added: download the account's data as JSON
+POST   /api/email/unsubscribe            - added: turn off the daily roundup from the email's signed link
 GET    /api/auth/me
 
 Profile and onboarding

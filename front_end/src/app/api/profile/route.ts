@@ -14,6 +14,7 @@ import {
   updateProfileFields,
   refreshCompletenessScore,
 } from "@/db/queries/profile";
+import { getUserById } from "@/db/queries/users";
 import { recordEvent, recordError } from "@/lib/event-log";
 import { triggerProfileChangedRescore } from "@/lib/match-rescore-trigger";
 
@@ -48,7 +49,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
 
-  const profile = await getFullProfile(auth.userId);
+  const [profile, user] = await Promise.all([
+    getFullProfile(auth.userId),
+    getUserById(auth.userId),
+  ]);
   if (!profile) {
     return NextResponse.json({ error: "Profile not found" }, { status: 404 });
   }
@@ -58,7 +62,14 @@ export async function GET(request: Request) {
   const score = await refreshCompletenessScore(profile);
 
   return NextResponse.json(
-    { ...profile, completenessScore: score },
+    {
+      ...profile,
+      completenessScore: score,
+      // Sign-in details for the profile page's Account section.
+      account: user
+        ? { username: user.username, email: user.email, emailVerified: user.emailVerified }
+        : null,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

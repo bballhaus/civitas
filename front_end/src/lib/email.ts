@@ -25,6 +25,8 @@ interface EmailParams {
   subject: string;
   textBody: string;
   htmlBody?: string;
+  /** Extra message headers, e.g. List-Unsubscribe. */
+  headers?: Record<string, string>;
 }
 
 export async function sendEmail(params: EmailParams): Promise<boolean> {
@@ -43,6 +45,7 @@ export async function sendEmail(params: EmailParams): Promise<boolean> {
     subject: params.subject,
     text: params.textBody,
     ...(params.htmlBody ? { html: params.htmlBody } : {}),
+    ...(params.headers ? { headers: params.headers } : {}),
   });
 
   if (error) {
@@ -102,7 +105,14 @@ export async function sendDailyRoundupEmail(
   email: string,
   rfps: RoundupRfp[],
   appOrigin: string,
+  /** Signed token that turns the roundup off without signing in. */
+  unsubscribeToken: string,
 ): Promise<boolean> {
+  const tokenParam = encodeURIComponent(unsubscribeToken);
+  // The visible link opens a page with a confirm button. The header URL is
+  // the API endpoint mail clients POST to for one-click unsubscribe.
+  const unsubscribeUrl = `${appOrigin}/unsubscribe?token=${tokenParam}`;
+  const oneClickUrl = `${appOrigin}/api/email/unsubscribe?token=${tokenParam}`;
   const subject =
     rfps.length === 1
       ? "1 new RFP match this morning"
@@ -125,7 +135,8 @@ export async function sendDailyRoundupEmail(
     "",
     `View matches: ${appOrigin}/matches`,
     "",
-    "You're getting this because you opted in at the end of onboarding. Manage notifications in your profile settings.",
+    "You're getting this because you opted in to the daily roundup.",
+    `Unsubscribe: ${unsubscribeUrl}`,
   ];
 
   const htmlRows = rfps
@@ -154,6 +165,12 @@ export async function sendDailyRoundupEmail(
   return sendEmail({
     to: email,
     subject,
+    // Lets Gmail, Apple Mail and others show their own Unsubscribe button
+    // (RFC 8058 one-click).
+    headers: {
+      "List-Unsubscribe": `<${oneClickUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
     textBody: textLines.join("\n"),
     htmlBody: `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color:#0f172a;">
@@ -168,7 +185,8 @@ export async function sendDailyRoundupEmail(
           </a>
         </p>
         <p style="color:#94a3b8; font-size:12px;">
-          You opted in to this digest at the end of onboarding. Manage notifications in your profile settings.
+          You're getting this because you opted in to the daily roundup.
+          <a href="${escapeHtml(unsubscribeUrl)}" style="color:#94a3b8;">Unsubscribe</a>
         </p>
       </div>
     `,
@@ -186,12 +204,10 @@ function escapeHtml(s: string): string {
 
 export async function sendPasswordResetEmail(
   email: string,
-  username: string,
   token: string,
-  host: string,
-  proto: string
+  origin: string,
 ): Promise<boolean> {
-  const resetUrl = `${proto}://${host}/reset-password?token=${token}&username=${encodeURIComponent(username)}`;
+  const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
@@ -208,6 +224,54 @@ export async function sendPasswordResetEmail(
         </p>
         <p style="color: #666; font-size: 14px;">Or copy this link: ${resetUrl}</p>
         <p style="color: #999; font-size: 12px;">This link expires in 1 hour. If you didn't request this, you can ignore this email.</p>
+      </div>
+    `,
+  });
+}
+
+/** Sent to the NEW address; the change only happens when the link is opened. */
+export async function sendEmailChangeConfirmation(
+  newEmail: string,
+  token: string,
+  origin: string,
+): Promise<boolean> {
+  const confirmUrl = `${origin}/confirm-email-change?token=${encodeURIComponent(token)}`;
+
+  return sendEmail({
+    to: newEmail,
+    subject: "Confirm your new Civitas email",
+    textBody: `Someone asked to use this address for their Civitas account.\n\nOpen the link below to confirm the change:\n\n${confirmUrl}\n\nThis link expires in 24 hours.\n\nIf this wasn't you, you can ignore this email and nothing will change.`,
+    htmlBody: `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #1a1a1a;">Confirm your new email</h2>
+        <p>Someone asked to use this address for their Civitas account.</p>
+        <p style="margin: 24px 0;">
+          <a href="${confirmUrl}" style="background: #3C89C6; color: white; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600;">
+            Confirm email
+          </a>
+        </p>
+        <p style="color: #666; font-size: 14px;">Or copy this link: ${confirmUrl}</p>
+        <p style="color: #999; font-size: 12px;">This link expires in 24 hours. If this wasn't you, you can ignore this email and nothing will change.</p>
+      </div>
+    `,
+  });
+}
+
+/** Sent to the OLD address after a change, so a takeover does not go unnoticed. */
+export async function sendEmailChangedNotice(
+  oldEmail: string,
+  newEmail: string,
+): Promise<boolean> {
+  return sendEmail({
+    to: oldEmail,
+    subject: "Your Civitas email was changed",
+    textBody: `The email on your Civitas account was changed to ${newEmail}.\n\nIf you made this change, you don't need to do anything.\n\nIf you didn't, reply to this email right away so we can help you recover the account.`,
+    htmlBody: `
+      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #1a1a1a;">Your email was changed</h2>
+        <p>The email on your Civitas account was changed to <strong>${escapeHtml(newEmail)}</strong>.</p>
+        <p>If you made this change, you don't need to do anything.</p>
+        <p>If you didn't, reply to this email right away so we can help you recover the account.</p>
       </div>
     `,
   });

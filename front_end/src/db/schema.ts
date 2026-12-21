@@ -31,9 +31,38 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
   passwordHash: text("password_hash").notNull(),
+  // Bumped to sign the user out everywhere (password change or reset, "sign
+  // out of all devices"). A session JWT carries the version it was issued
+  // under and is rejected once the two differ.
+  sessionVersion: integer("session_version").notNull().default(0),
+  // Set when the user deletes their account. From that moment the account
+  // is closed (no sign-in, no sessions) but the row stays until its stored
+  // files are confirmed gone, which also keeps the username and email
+  // reserved. See lib/account-deletion.ts.
+  deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Single-use, expiring tokens emailed to an existing user: password reset
+// links and email-change confirmations. Only the SHA-256 of the token is
+// stored, so a database read does not yield a usable link.
+export const accountTokens = pgTable(
+  "account_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose").notNull(), // 'password_reset' | 'email_change'
+    tokenHash: text("token_hash").notNull().unique(),
+    // email_change only: the address being confirmed.
+    newEmail: text("new_email"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_account_tokens_user_purpose").on(t.userId, t.purpose)],
+);
 
 // Holds signup attempts that have not yet clicked the verification link.
 // On verify, the row is promoted into `users` (in a transaction) and deleted.
@@ -651,6 +680,7 @@ export const vendors = pgTable("vendors", {
 // ---------------------------------------------------------------------------
 
 export type User = typeof users.$inferSelect;
+export type AccountToken = typeof accountTokens.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 
 export type PendingUser = typeof pendingUsers.$inferSelect;

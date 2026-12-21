@@ -130,7 +130,7 @@ export default function LoginPage() {
                 htmlFor="username"
                 className="block text-sm font-medium text-slate-700 mb-1"
               >
-                Username
+                Username or email
               </label>
               <input
                 id="username"
@@ -140,7 +140,7 @@ export default function LoginPage() {
                 required
                 autoComplete="username"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3C89C6] focus:border-transparent text-slate-700 placeholder:text-slate-500"
-                placeholder="Enter your username"
+                placeholder="Enter your username or email"
               />
             </div>
 

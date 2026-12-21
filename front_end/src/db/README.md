@@ -41,7 +41,7 @@ Source of truth for table shape: [docs/Architecture-v2.md § 4](../../../docs/Ar
 ## Workflow when changing the schema
 
 1. Edit `schema.ts`.
-2. `npm run db:generate` — produces the next numbered `NNNN_<name>.sql` file in `migrations/` (the latest is `0013_match_visits_and_posteriors.sql`).
+2. `npm run db:generate` — produces the next numbered `NNNN_<name>.sql` file in `migrations/` (the latest is `0015_account_deletion_pending.sql`).
 3. Review the generated SQL (check column types, index strategies).
 4. `npm run db:migrate` — applies it locally.
 5. Commit both the schema change AND the new migration file.
@@ -51,8 +51,8 @@ Source of truth for table shape: [docs/Architecture-v2.md § 4](../../../docs/Ar
 - `schema.ts` — Drizzle table definitions; type source for the rest of the codebase
 - `client.ts` — singleton `db` instance; lazy (connects on first query), HMR-safe, pool `max` of 3
 - `migrate.ts` — migration runner used by `npm run db:migrate`
-- `queries/` — query helpers by area (`users`, `pending-users`, `profile`, `match-state`, `rfp-tasks`)
-- `migrations/` — generated SQL files (`0000` through `0013`); do NOT hand-edit (re-generate instead)
+- `queries/` — query helpers by area (`users`, `pending-users`, `account-tokens`, `profile`, `match-state`, `rfp-tasks`)
+- `migrations/` — generated SQL files (`0000` through `0015`); do NOT hand-edit (re-generate instead)
 
 ## Production
 

@@ -370,7 +370,8 @@ verification unless the `SKIP_EMAIL_VERIFICATION` flag is set.
 
 ### How it works
 
-- **Login** (`/api/auth/login/`): bcrypt-verify against Postgres, set
+- **Login** (`/api/auth/login/`): accepts a username or the account's
+  email (username wins if both could match), bcrypt-verify against Postgres, set
   the `civitas_session` JWT cookie (`HttpOnly`, `SameSite=Strict`,
   `Secure` in production, 7-day expiry). Rate-limited to 5 attempts
   per 15 minutes per IP.
@@ -389,15 +390,31 @@ verification unless the `SKIP_EMAIL_VERIFICATION` flag is set.
   Expired attempts are not revived.
 - **Password rules**: 8+ chars, one upper / one lower / one special.
   Bcrypt (12 rounds).
-- **Change password** (`/api/auth/change-password/`): authenticated,
-  updates the Postgres hash. No page calls it today.
-- **Password reset**: `/api/auth/forgot-password/` and
-  `/api/auth/reset-password/` have not been moved to Postgres. They
-  look the email up in the legacy S3 email index and store the token
-  (1-hour expiry) and the new hash in the legacy
-  `users/{username}.json` file. Login reads the hash from Postgres, so
-  this flow needs to be ported before it works for accounts created
-  through the current signup.
+- **Password reset**: `/api/auth/forgot-password/` emails a link with
+  a single-use token (1-hour expiry; only its SHA-256 is stored, in
+  `account_tokens`). `/api/auth/reset-password/` redeems it, writes the
+  new hash to Postgres and signs the account out everywhere.
+- **Account section** (`/profile/v2`, `AccountSection.tsx`): shows the
+  username and email, and offers:
+  - *Change email* (`/api/auth/change-email/`): needs the current
+    password. A link goes to the new address (24-hour token); the
+    change happens when the button on `/confirm-email-change` is
+    pressed, and the old address is told.
+  - *Change password* (`/api/auth/change-password/`): needs the
+    current password; signs out other sessions.
+  - *Sign out everywhere* (`/api/auth/logout-all/`).
+  - *Download my data* (`/api/auth/export/`): a JSON file of the
+    user's rows, without password hashes, tokens or embeddings.
+  - *Delete my account* (`/api/auth/delete-account/`): needs the
+    current password. The account is closed at once, its S3 files are
+    purged, then its rows are deleted. If the purge fails the request
+    returns 202 and the hourly cron retries it.
+- **Session revocation**: each JWT carries `users.session_version`.
+  A password change or reset, "sign out everywhere" and account
+  deletion bump it, which ends every other session.
+- **Legal pages**: `/terms` and `/privacy` (shared layout in
+  `components/LegalPage.tsx`, contact address and date in
+  `lib/legal.ts`), linked from signup and the landing page footer.
 - **Data isolation**: user-scoped routes call
   `getAuthenticatedUser(request)` from `lib/auth.ts` before any DB or
   S3 read and scope queries by that user's id.
@@ -429,6 +446,12 @@ sent at each user's local 7am to anyone who opts in.
    `match_state.viewed_at`, and sends up to 10 via Resend
    ([`lib/email.ts`](../front_end/src/lib/email.ts) →
    `sendDailyRoundupEmail`). Links point at `/matches/[rfpId]`.
+   Accounts that are being deleted are skipped.
+4. Each email carries a signed unsubscribe link to `/unsubscribe`,
+   where a button POSTs `/api/email/unsubscribe/` and turns the roundup
+   off, plus `List-Unsubscribe` headers for one-click unsubscribe.
+5. After the emails go out, the same cron run retries account
+   deletions whose file purge failed (at most 5 per run).
 
 `viewed_at` is set only by `POST /api/rfp-views`, which the current
 detail page does not call (only the legacy `/dashboard/rfp/[id]` page
