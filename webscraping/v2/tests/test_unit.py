@@ -2856,3 +2856,15 @@ class TestSAMGovOfficialFacts:
         assert calls == []
         runner._enrich_or_carry_forward([self._raw()], "sam_gov_ca", None)
         assert len(calls) == 1
+
+    def test_withdrawn_work_city_is_not_carried_forward(self):
+        from webscraping.v2.orchestrator.runner import _extraction_from_prior
+        sacramento = self._extraction(location_details=["Sacramento, CA"])
+        prior = normalize_event(self._raw(), sacramento)
+        assert prior.location == "Fresno, CA"
+        now = self._raw(placeOfPerformance=None)
+        assert normalize_event(now, _extraction_from_prior(prior)).location == "Sacramento, CA"
+
+        # With no city in the PDFs either, Fresno still mustn't come back.
+        prior = normalize_event(self._raw(), self._extraction(location_details=[]))
+        assert "Fresno" not in normalize_event(now, _extraction_from_prior(prior)).location

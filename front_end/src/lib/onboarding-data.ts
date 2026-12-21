@@ -112,6 +112,8 @@ export const HARD_CERTIFICATIONS = [
   { canonicalId: "hubzone", displayName: "HUBZone" },
   { canonicalId: "sdvosb", displayName: "Service-Disabled Veteran-Owned Small Business" },
   { canonicalId: "wosb", displayName: "Woman-Owned Small Business (WOSB)" },
+  { canonicalId: "edwosb", displayName: "Economically Disadvantaged WOSB (EDWOSB)" },
+  { canonicalId: "vosb", displayName: "Veteran-Owned Small Business (VOSB)" },
 ] as const;
 
 export const SOFT_CERTIFICATIONS = [
