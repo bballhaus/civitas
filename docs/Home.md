@@ -3,18 +3,22 @@
 **Civitas** is a California government RFP matching platform that helps
 small / medium contractors discover compatible procurement opportunities
 without spending days clicking through 180+ portals. The system scrapes
-those portals nightly, scores every RFP against the user's onboarded
+those portals on a schedule, scores every RFP against the user's onboarded
 company profile, and surfaces a per-category breakdown that explains why
 each score is what it is.
 
-The product surface today is four pages:
+The product surface today is five pages in the header navigation:
 
 - **Home** — pipeline counters, calendar, upcoming deadlines.
-- **Matches** — v2 source-aware match list, with prime + sub tracks
-  on the detail view.
+- **Matches** — v2 source-aware match list. The detail view
+  (`/matches/[rfpId]`) adds prime + sub tracks, a color-coded hard
+  requirements section, and BidStudio, which drafts a proposal or plan
+  of execution from the RFP and the profile.
 - **Tracker** — bidding pipeline (saved / in progress / bid submitted /
   won / lost / no bid) with per-RFP task checklists and a full
   FullCalendar view.
+- **Contracts** — upload past contracts and proposals, then review
+  the extracted claims before they are written to the profile.
 - **Profile** — v2 section-by-section profile editor with provenance
   per field.
 
@@ -33,19 +37,21 @@ The product surface today is four pages:
 
 - **[Key Features](Key-Features)** — End-to-end walkthrough of each
   live feature: RFP discovery / matching, onboarding wizard,
-  per-contract claim review, bidding tracker, daily roundup email.
+  per-contract claim review, bidding tracker, RFP detail, daily
+  roundup email, authentication, admin KPI dashboard.
 - **[Matching Algorithm v2](Matching-Algorithm-v2)** — Source-aware
   pipeline, hard gates that fire only on non-empty data, embedding-based
-  semantic match, incumbent state machine, prime / sub tracks,
-  citations.
+  semantic match, incumbent state machine, prime / sub tracks, the
+  match cache, NAICS tagging, citations.
 - **[Matching Values](Matching-Values)** — The dimensions of fit the
   matcher should optimize for. Authored before v2; still the north
   star.
-- **[Matching Fine-Tuning](Matching-Finetuning)** — Learning the v2
-  dimension weights from application behavior. Impression and outcome
-  logging and the Bayesian choice model are built (`npm run
-  weights:train`); learned weights are not applied to scores
-  automatically.
+- **[Matching Fine-Tuning](Matching-Finetuning)** — Spec for learning
+  the v2 dimension weights from user behavior. The impression and
+  outcome log, the Bayesian weight model (`npm run weights:train`) and
+  the exploration slots on `/matches` are built. Displayed scores still
+  use the hand-tuned weights, and exploration is off by default
+  (`matching.exploreEvery` is 0 in `civitas.config.json`).
 
 ### Operations
 
@@ -88,6 +94,7 @@ The product surface today is four pages:
 | Object storage | AWS S3 (raw uploads, scraped manifests, KPI daily snapshots; SSE-S3, versioned) |
 | KPI events | DynamoDB (`civitas-kpi-events`, `civitas-kpi-users`) |
 | Email | Resend (verification, password reset, daily roundup). Legacy SES bounce webhook retained. |
-| AI / LLM | Anthropic Haiku 4.5 default (scraping enrichment + NAICS tagging) with prompt caching; Sonnet 4.6 for the NAICS critic; Voyage-3-large 1024-dim for embeddings; Groq fallback for the legacy front-end extractor |
-| Scraping | Playwright + Python on AWS Lambda (container, non-root) |
+| AI / LLM | Anthropic Haiku 4.5 default (app LLM calls via `civitas.config.json`, scraping enrichment, NAICS tagging, contract classifier) with prompt caching; Sonnet 4.6 for the NAICS critic and contract claim extraction; Voyage-3-large 1024-dim for embeddings; Groq and OpenAI remain selectable providers |
+| Scraping | Python on AWS Lambda (container, non-root): Playwright for portal UIs, direct JSON APIs for OpenGov, Bonfire, LA RAMP and SAM.gov |
 | Deployment | Vercel (frontend + API), AWS Lambda (scraping + cron shims), AWS RDS (Postgres) |
+| CI | GitHub Actions `tests.yml`: Python unit tests, frontend typecheck and unit tests on every push and pull request |

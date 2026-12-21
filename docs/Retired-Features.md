@@ -6,23 +6,26 @@ historical context isn't lost and so a future contributor can tell at a
 glance whether a file they're reading is live code or vestigial.
 
 A few of these still ship as source files because their replacements
-borrow types or helpers from them; a few still exist as routes under a
-feature flag. None of them are reachable from the live navigation.
+borrow types or helpers from them; a few still exist as routes. None of
+them are reachable from the live navigation.
 
 Status legend:
 
-- **Removed from UI, code present** — file exists, no entry point in the
+- **Removed from UI, code present**: file exists, no entry point in the
   active navigation. Safe to delete only after auditing imports.
-- **Hidden behind feature flag** — code lives in a live page, gated by a
-  `false` constant.
-- **Replaced, source deleted** — only mentioned here for historical
+- **Redirected**: the route is intercepted by a redirect in
+  `front_end/next.config.ts`, so the page file no longer renders.
+- **Replaced, source deleted**: only mentioned here for historical
   searchability.
+- **Revived**: was retired, now live again. Kept here so old references
+  to its retirement make sense.
 
 ---
 
 ## Matching algorithm v1 (`rfp-matching.ts`)
 
-**Status:** Removed from UI; types still imported by retired pages.
+**Status:** Removed from UI; code present. Still imported by the retired
+dashboard pages, and for types only by two live files.
 
 **Replaced by:** [`matching-v2.ts`](../front_end/src/lib/matching-v2.ts).
 See [Matching-Algorithm-v2](Matching-Algorithm-v2).
@@ -32,23 +35,23 @@ synonym-Jaccard similarity across 10 hand-weighted categories, and
 treated empty RFP fields as zero. It powered the legacy `/dashboard`
 view.
 
-v2 is server-side, source-aware (an empty PlanetBids `licenses_required`
-is "unknown" not "missing"), uses pgvector cosine similarity on
-Voyage-3-large embeddings for specialty / capability matching, runs a
-prime + sub-on-prime track in parallel, computes win probability
-separately from score via an incumbent state machine, and emits a
-per-category citation (RFP phrase + profile claim) with every result.
+v2 is server-side, source-aware (an empty `licenses_required` is
+"unknown" not "missing"), scores capability with a curated NAICS
+substitutes matrix and specialty by exact NAICS overlap, runs a prime +
+sub-on-prime track in parallel, computes win probability separately
+from score via an incumbent state machine, and emits a per-category
+citation (RFP phrase + profile claim) with every result.
 
-The v1 file is still imported in three places:
+The v1 file is still imported in these places:
 
 - `app/dashboard/page.tsx` and `app/dashboard/rfp/[id]/page.tsx` (the
-  retired dashboard, see below).
-- `app/matches/[rfpId]/page.tsx` and `components/PrefetchEvents.tsx`
-  import only the `CompanyProfile` / `RFP` *types* — the matching
-  functions themselves are not called.
+  retired dashboard, see below), which call its matching functions.
+- `app/matches/[rfpId]/page.tsx` (the `CompanyProfile` type) and
+  `lib/events-cache.ts` (the `RFP` type). These import types only; the
+  matching functions are not called.
 
-The synonym map and canonicalization tables in `rfp-matching.ts` also
-inform helpers reused by v2 (`profile-naics.ts`, `naics-similarity.ts`).
+`components/PrefetchEvents.tsx`, which used to import the `RFP` type,
+has been deleted. No v2 matching module imports from `rfp-matching.ts`.
 
 Historical detail of the algorithm: [Matching-Algorithm](Matching-Algorithm).
 
@@ -56,7 +59,10 @@ Historical detail of the algorithm: [Matching-Algorithm](Matching-Algorithm).
 
 ## Legacy `/dashboard` view (`app/dashboard/page.tsx`)
 
-**Status:** Removed from UI navigation; route still resolves.
+**Status:** Redirected. `next.config.ts` sends `/dashboard` to `/matches`
+(a temporary redirect, so it is reversible). The legacy detail page
+`/dashboard/rfp/[id]` is deliberately not redirected and still
+resolves, though nothing links to it.
 
 **Replaced by:** [`/matches`](../front_end/src/app/matches/page.tsx) plus
 [`/home`](../front_end/src/app/home/page.tsx) for the overview surface.
@@ -69,21 +75,31 @@ the detail view. The new flow splits this into:
 - `/home` — pipeline counters (saved / in_progress / bid_submitted /
   won / lost / no_bid), upcoming deadlines, mini calendar.
 - `/matches` — pre-scored list backed by `match_state.cached_*` columns,
-  with the v2 filter chips driven by Postgres rather than client-side
-  filtering of S3 reads.
-- `/matches/[rfpId]` — v2 detail with Prime + Sub track tabs and
-  per-category citations.
+  read from Postgres instead of S3 manifests, with filters and sort in
+  `FilterPanel.tsx`.
+- `/matches/[rfpId]` — v2 detail with an Eligibility section, Prime + Sub
+  track tabs, per-category citations, and Bid Studio.
 - `/tracker` — bidding-pipeline tracker with full FullCalendar view and
   per-RFP task lists.
 
-The dashboard file itself sets `const SHOW_AI_GENERATION = false` near
-the top, hiding the proposal / POE buttons even on the legacy route.
+Both legacy dashboard files set `const SHOW_AI_GENERATION = false` near
+the top, hiding their own proposal / POE buttons.
+
+Two API routes are now called only from these legacy pages:
+`POST /api/user/dashboard-view` (the "new since last visit" threshold)
+and `POST /api/rfp-views` (sets `match_state.viewed_at`). The daily
+roundup still filters on `viewed_at`, so read
+[Key Features § 8](Key-Features) before deleting `/api/rfp-views`.
+`GET /api/events` (RFPs straight from S3 manifests) and
+`lib/events-cache.ts` likewise serve only the legacy dashboard.
 
 ---
 
 ## Legacy profile editor (`app/profile/page.tsx`, `app/profile-setup/page.tsx`)
 
-**Status:** Removed from UI navigation; routes still resolve.
+**Status:** Redirected. `next.config.ts` sends `/profile` to
+`/profile/v2` and `/profile-setup` to `/onboarding`. The page files are
+still in the repo.
 
 **Replaced by:** [`/profile/v2`](../front_end/src/app/profile/v2/page.tsx).
 The header navigation links the "Profile" tab directly to `/profile/v2`.
@@ -96,58 +112,55 @@ companion populated from the bulk-upload extractor.
 The v2 editor renders one `EditableSection` per profile dimension, and
 each section reuses the same widget the onboarding wizard uses
 (`StepIdentity`, `StepSpecialties`, …) so there's a single source of
-truth for the UI of each field. Each section auto-saves on change;
-provenance from accepted claims is shown inline.
+truth for the UI of each field. Each section has Edit / Save / Cancel:
+edits are held in a draft and written on Save. Accepted claims from
+uploaded documents are listed in the profile-strength card.
 
 ---
 
-## AI Proposal generation
+## AI Proposal and Plan of Execution generation
 
-**Status:** Hidden behind `SHOW_AI_GENERATION = false`; backend route
-remains for emergency re-enable; no live UI calls it.
+**Status:** Revived. Live as **Bid Studio** on the v2 detail page
+(`/matches/[rfpId]`, component
+[`BidStudio.tsx`](../front_end/src/app/matches/%5BrfpId%5D/BidStudio.tsx)).
+See [Key Features § 6](Key-Features).
 
-**Original surface:** "Generate Proposal" button on the legacy RFP
-detail page (`/dashboard/rfp/[id]`) and the legacy dashboard.
+These were hidden behind `SHOW_AI_GENERATION = false` on the legacy
+dashboard while launch work focused on discovery and matching. They
+came back with the site refresh as the "Bid / No-Bid Plan" and
+"Proposal Draft" tabs.
 
-**Replaced by:** Nothing user-facing for now. Decision is intentional —
-launch focus is on the discovery / matching loop, not on autogenerated
-written documents.
-
-The backend pipeline still lives at:
+What is live:
 
 - [`/api/generate-proposal`](../front_end/src/app/api/generate-proposal/route.ts)
+  and
+  [`/api/generate-plan-of-execution`](../front_end/src/app/api/generate-plan-of-execution/route.ts)
+  generate and refine.
 - [`/api/user/generated-proposal`](../front_end/src/app/api/user/generated-proposal/route.ts)
-  for retrieval
-- `generated_documents` Postgres table for persistence
+  and
+  [`/api/user/generated-poe`](../front_end/src/app/api/user/generated-poe/route.ts)
+  read and delete the saved document.
+- Storage is the `generated_documents` Postgres table, through
+  [`lib/generated-docs.ts`](../front_end/src/lib/generated-docs.ts).
 
-Re-enabling is a one-line flag flip in `app/dashboard/page.tsx`. Long
-term the v2 detail page (`/matches/[rfpId]`) would need to grow the
-button surface; the current detail page intentionally has no proposal
-button at all.
+What is still retired:
 
----
-
-## AI Plan of Execution generation
-
-**Status:** Hidden behind the same `SHOW_AI_GENERATION = false` flag;
-backend route remains.
-
-**Original surface:** "Generate Plan" on the legacy RFP detail page.
-
-**Replaced by:** Same as proposal generation — no live entry point.
-
-Backend pipeline still lives at:
-
-- [`/api/generate-plan-of-execution`](../front_end/src/app/api/generate-plan-of-execution/route.ts)
-- [`/api/user/generated-poe`](../front_end/src/app/api/user/generated-poe/route.ts)
-- `generated_documents` Postgres table.
+- The buttons on the legacy dashboard and legacy detail page. Both
+  files keep `SHOW_AI_GENERATION = false`.
+- S3 storage of generated documents
+  ([`lib/rfp-status.ts`](../front_end/src/lib/rfp-status.ts)). The
+  `GET` routes above read it only as a fallback when Postgres has no
+  row. The `save_generated_poe` / `save_generated_proposal` branches of
+  `PATCH /api/user/rfp-status` still write there, but Bid Studio does
+  not use them.
 
 ---
 
 ## Legacy `/upload` bulk extractor
 
-**Status:** Live, but transitional. The post-onboarding hand-off still
-drops the user here, and the v2 `/profile/v2` page links to it.
+**Status:** Removed from UI; code present. The route still resolves, but
+nothing links to it: onboarding now finishes at
+`/contracts?from=onboarding`, and `/profile/v2` links to `/contracts`.
 
 **Replaced by:** [`/contracts`](../front_end/src/app/contracts/page.tsx)
 + per-doc claim review at `/contracts/[id]/review`. The v2 flow
@@ -156,11 +169,22 @@ classifies each upload (`proposal` / `executed_contract` /
 extracts targeted claims, and surfaces them for accept / reject before
 any profile row is written.
 
-The `/upload` route still accepts multi-file drag-and-drop and runs the
+The `/upload` page still accepts multi-file drag-and-drop and runs the
 older "extract everything in one LLM call, write to flat profile
-arrays" path. Kept live because the v2 review flow is one-doc-at-a-time
-and the onboarding hand-off needs a multi-file batch entry point until
-the v2 flow grows one.
+arrays" path (`POST /api/profile/extract/`, then the legacy S3-backed
+`POST /api/contracts/`). It was kept while the v2 flow was
+one-document-at-a-time. `/contracts` now accepts multi-file uploads, so
+that reason no longer applies.
+
+The legacy S3-backed contract routes (`/api/contracts`,
+`/api/contracts/[id]`, `/api/contracts/extract`, `/api/profile/refresh`)
+and their helpers (`lib/contract-storage.ts`, `lib/profile-storage.ts`,
+the one-shot extractor in `lib/extraction.ts`) are used only by
+`/upload` and the retired v1 pages, with one exception: the v2
+`/contracts` page calls `DELETE /api/contracts/[id]/` when the user
+discards a file classified as an agency RFP. Audit that call before
+removing the route. `extractTextFromPdf` in `lib/extraction.ts` is
+live; the v2 contract pipeline imports it.
 
 ---
 
@@ -175,22 +199,26 @@ production code path.
 
 Files still on disk but retired:
 
-- `webscraping/cal_eprocure.py` — original Cal eProcure scraper. Direct
-  Playwright invocations against the portal with no orchestrator and no
-  S3 manifest pattern. v2 ships the same source under
+- `webscraping/cal_eprocure.py` — original Cal eProcure scraper. Drives
+  the portal directly with Selenium, with no orchestrator and no S3
+  manifest pattern. v2 ships the same source under
   `webscraping/v2/scrapers/caleprocure.py` inside the runner /
   orchestrator pipeline.
 - `webscraping/extract_attachments.py` — standalone PDF download +
   PyMuPDF extraction script. v2 folds this into
-  `webscraping/v2/pipeline/enrich.py`, which adds PII redaction, SSRF
-  protection, Claude Haiku enrichment with prompt caching, and writes
-  results back to the same S3 manifest.
-- `webscraping/cal_eprocure_store.py`, `webscraping/RFP_Parsing.py` —
-  one-shot utility scripts from the early CSV-output era; replaced by
-  the manifest writer in v2.
+  `webscraping/v2/pipeline/enrich.py`, which adds SSRF protection and
+  Claude Haiku enrichment with prompt caching, and writes results back
+  to the S3 manifest.
+- `webscraping/cal_eprocure_store.py` and `RFP_Parsing.py` (at the repo
+  root) — one-shot utility scripts from the early CSV-output era;
+  replaced by the manifest writer in v2.
 - The committed CSV / JSON artifacts (`all_events_detailed.csv`,
   `all_events_detailed.json`, `attachment_extractions.json`) are
   historical exports of the v1 pipeline. Not regenerated.
+- `webscraping/requirements.txt` — the v1 (Selenium) dependency list.
+  Use `webscraping/v2/requirements.txt`.
+- `webscraping/testing/` and `webscraping/ATTACHMENT_ENRICHMENT.md` —
+  v1-era Selenium test scripts and notes.
 
 ---
 
@@ -207,36 +235,57 @@ The SES bounce / complaint webhook at
 [`/api/email/ses-events`](../front_end/src/app/api/email/ses-events/route.ts)
 is still mounted and still verifies SNS signatures via
 [`lib/sns-verify.ts`](../front_end/src/lib/sns-verify.ts), because old
-messages we sent through SES can still bounce months later. No new
-mail goes out through SES.
+messages we sent through SES can still bounce months later. No code
+path sends mail through SES: `lib/email.ts` only calls Resend, and the
+`@aws-sdk/client-ses` dependency in `package.json` is not imported
+anywhere.
 
-The SES production-access re-submission item in older memory notes is
-moot: SES is no longer the outbound provider.
+The webhook still looks users up through the legacy S3 email index
+(`lib/email-index.ts`) and the legacy user file (`lib/user-data.ts`),
+not Postgres.
+
+The SES production-access re-submission item in older notes is moot:
+SES is no longer the outbound provider.
 
 ---
 
-## Legacy 48-hour scrape schedule
+## Scrape schedules
 
-**Status:** Replaced.
+**Status:** Not retired. This entry used to say the 48-hour schedule
+had been replaced by a 12-hour one; the checked-in template does not
+say that, so the entry now records only what the code shows.
 
-**Now:** EventBridge fires
 [`webscraping/v2/deploy/template.yaml`](../webscraping/v2/deploy/template.yaml)
-on `rate(12 hours)` with `{"mode":"all"}`, plus a daily
-exploration / onboarding rule at `cron(0 13 * * ? *)`. 
+declares two EventBridge schedules on the scraper Lambda:
 
-The daily-roundup Lambda runs on `rate(1 hour)` so it can fire at each
-user's local 7am for any timezone.
+- `ScheduledScrape`: `ScrapeSchedule` parameter, default
+  `rate(48 hours)`, input `{"site_id": "caleprocure"}`.
+- `DailyPipeline`: `cron(0 13 * * ? *)`, input
+  `{"mode": "daily_pipeline"}` (exploration + portal onboarding).
+
+The Lambda handler also accepts `{"mode": "all"}` and other modes, and
+rules can be created or edited in AWS outside the template. Check
+EventBridge for the schedules that are actually live; see
+[`infra/README.md`](../infra/README.md) and
+[`webscraping/v2/README.md`](../webscraping/v2/README.md).
+
+The daily-roundup Lambda is documented as `rate(1 hour)`
+([`infra/notifications/README.md`](../infra/notifications/README.md))
+so it can fire at each user's local 7am for any timezone.
 
 ---
 
 ## Django back end (`back_end/`)
 
-**Status:** Source removed (`docs/TODO.md` flagged "remove `back_end/`
-directory" as complete).
+**Status:** Source removed. There is no `back_end/` directory in the
+repo.
 
 **Replaced by:** Next.js API routes under `front_end/src/app/api/`.
-Postgres password hashes from the Django era (PBKDF2) are transparently
-re-hashed to bcrypt on first login in [`lib/auth.ts`](../front_end/src/lib/auth.ts).
+
+[`lib/auth.ts`](../front_end/src/lib/auth.ts) still exports
+`verifyDjangoPbkdf2` for Django-era PBKDF2 hashes, but nothing calls
+it. Login verifies bcrypt hashes only, so there is no transparent
+re-hash of old Django passwords.
 
 ---
 
@@ -249,32 +298,61 @@ state, generated documents, and the RFP cache all live in Drizzle-managed
 tables; see [Architecture-v2 § 4](Architecture-v2.md#4-postgres-schema)
 and [`db/schema.ts`](../front_end/src/db/schema.ts).
 
-A small number of user-scoped values still live in the per-user S3 JSON
-blob (`users/{username}.json`) — generated POE / proposal markdown and
-match-feedback snapshots, via
-[`lib/user-data.ts`](../front_end/src/lib/user-data.ts) and
-[`lib/rfp-status.ts`](../front_end/src/lib/rfp-status.ts). Migrating
-these into the existing `generated_documents` and `match_state` tables
-is tracked in [TODO](TODO).
+Generated plans and proposals now live in `generated_documents`, and
+match feedback lives in `match_state`. What still reads or writes the
+per-user S3 JSON blob (`users/{username}.json`, via
+[`lib/user-data.ts`](../front_end/src/lib/user-data.ts)):
+
+- Account export and deletion. `/api/auth/export` includes named
+  fields from the blob in the download, and
+  [`lib/account-deletion.ts`](../front_end/src/lib/account-deletion.ts)
+  purges the blob and removes the address from the S3 email index.
+  Password reset no longer touches it: it moved to Postgres
+  (`account_tokens`) on 2026-12-21.
+- The SES bounce webhook (see above).
+- Legacy generated documents, read as a fallback
+  ([`lib/rfp-status.ts`](../front_end/src/lib/rfp-status.ts)).
+- Legacy contracts and the legacy flat profile, used by `/upload` and
+  the retired v1 pages (`lib/contract-storage.ts`,
+  `lib/profile-storage.ts`).
+
+Remaining migration work is tracked in [TODO](TODO).
 
 ---
 
 ## Agentic scrapers for LA City + SF City
 
-**Status:** Disabled in the registry.
+**Status:** LA City entry removed from the registry; SF City present
+but disabled.
 
-The two agentic scrapers (`webscraping/v2/scrapers/agentic.py`) targeted
-`labavn.org` (LA City) and an SF City procurement URL. LA fails DNS
-resolution from the Lambda environment; the SF URL returns 404. Both
-sites are flagged in the registry; the runner skips them. Re-onboard
-via `{"mode":"discover"}` + `{"mode":"onboard"}` when working endpoints
-are confirmed.
+The agentic scraper (`webscraping/v2/scrapers/agentic.py`) originally
+targeted `labavn.org` (LA City) and an SF City procurement URL.
+
+- **LA City** moved from `labavn.org` to RAMP. The agentic entry is
+  gone from `SITE_REGISTRY`; the city's bids are now covered by the
+  `la_ramp` scraper (`webscraping/v2/scrapers/la_ramp.py`), which reads
+  the city's open dataset.
+- **SF City** (`sf_city`) is still registered with `enabled=False`
+  because its URL returned a 404. The runner skips it.
 
 ---
 
 ## Pasadena PlanetBids portal
 
 **Status:** Removed from the PlanetBids registry; the city migrated to
-OpenGov. OpenGov coverage for the same agency lives in the OpenGov
-registry, currently blocked by Cloudflare. See
-[COVERAGE.md](../webscraping/v2/COVERAGE.md).
+OpenGov. The same agency is registered in the OpenGov scraper as
+`opengov_pasadena`. For whether that source is currently returning
+data, see [COVERAGE.md](../webscraping/v2/COVERAGE.md).
+
+---
+
+## PlanetBids RFPs in user-facing lists
+
+**Status:** Hidden, not removed. PlanetBids portals are still in the
+scraper registry and still written to `rfp_cache`, but
+[`lib/rfp-source-visibility.ts`](../front_end/src/lib/rfp-source-visibility.ts)
+excludes every `planetbids_*` source from the match list, RFP detail,
+tracker, and daily roundup. The file's comment gives the reason: gated
+attachments can't be read without per-bid enrollment, so those RFPs
+can't be scored reliably. See
+[`webscraping/v2/PLANETBIDS_VENDOR_PLAN.md`](../webscraping/v2/PLANETBIDS_VENDOR_PLAN.md).
