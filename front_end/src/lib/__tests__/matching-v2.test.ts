@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
-import { impressionFeatures, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
+import { impressionFeatures, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
 
@@ -391,17 +391,27 @@ test("impression features keep unknown categories null", () => {
   assert.equal(f.scoreScope, null);
 });
 
+test("result key changes when features change under the same total", () => {
+  const m = matchV2(makeProfile({ naicsCodes: ["237310"] }), makeRfp());
+  const key = matchResultKey(m);
+  // Cached results come back through jsonb, so the key must survive that.
+  assert.equal(matchResultKey(JSON.parse(JSON.stringify(m))), key);
+  assert.notEqual(matchResultKey({ ...m, subTrack: { ...m.subTrack, score: m.subTrack.score - 1 } }), key);
+  const breakdown = m.breakdown.map((b) => (b.category === "Capability" ? { ...b, score: 0.01 } : b));
+  assert.notEqual(matchResultKey({ ...m, breakdown }), key);
+});
+
 test("parseImpressionBody drops bad items and rejects bad envelopes", () => {
-  const ok = { rfpId: "a", score: 80, position: 1 };
+  const ok = { rfpId: "a", resultKey: "k", position: 1 };
   assert.deepEqual(
     parseImpressionBody(
-      { surface: "matches", items: [ok, ok, { rfpId: "b", score: "80", position: 2 }, { rfpId: "c", score: 5, position: 0 }, null] },
+      { surface: "matches", items: [ok, ok, { rfpId: "b", resultKey: 80, position: 2 }, { rfpId: "c", resultKey: "k", position: 0 }, null] },
       50,
     ),
     { surface: "matches", items: [ok] },
   );
-  assert.deepEqual(parseImpressionBody({ surface: "detail", items: [{ rfpId: "a", score: 80 }] }, 50)?.items, [
-    { rfpId: "a", score: 80, position: null },
+  assert.deepEqual(parseImpressionBody({ surface: "detail", items: [{ rfpId: "a", resultKey: "k" }] }, 50)?.items, [
+    { rfpId: "a", resultKey: "k", position: null },
   ]);
   assert.equal(parseImpressionBody({ surface: "email", items: [] }, 50), null);
   assert.equal(parseImpressionBody({ surface: "matches", items: [ok, ok] }, 1), null);

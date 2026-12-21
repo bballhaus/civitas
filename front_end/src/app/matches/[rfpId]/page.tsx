@@ -95,6 +95,7 @@ interface DetailRfp {
 interface DetailResponse {
   rfp: DetailRfp;
   score: number;
+  resultKey: string;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
   primeEligible: boolean;
@@ -283,7 +284,6 @@ export default function RfpDetailPage() {
           matchTier: d.tier,
           source: "rfp_detail",
         });
-        logDetailImpression(d.rfp.id, d.score);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load");
@@ -295,6 +295,18 @@ export default function RfpDetailPage() {
       cancelled = true;
     };
   }, [rfpId, router]);
+
+  // Learning log: each track shows its own score and breakdown, so viewing the
+  // other tab is a separate impression.
+  const loggedDetailRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!data) return;
+    const surface = tab === "sub" ? "detail_sub" : "detail";
+    const key = `${surface}:${data.rfp.id}:${data.resultKey}`;
+    if (loggedDetailRef.current.has(key)) return;
+    loggedDetailRef.current.add(key);
+    logDetailImpression(surface, data.rfp.id, data.resultKey);
+  }, [data, tab]);
 
   // Dwell time on the detail page. Fires on unmount with how long the user
   // spent here — useful for surface-level engagement signal alongside the

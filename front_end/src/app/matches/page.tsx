@@ -43,6 +43,7 @@ interface MatchListItem {
   capabilities: string[];
   naicsCodes: string[];
   score: number;
+  resultKey: string; // identifies the exact result shown; see matchResultKey()
   subScore?: number;
   winProbability: number;
   tier: "excellent" | "strong" | "moderate" | "low" | "minimal" | "not_eligible";
@@ -521,12 +522,12 @@ function MatchCard({
 
   // Learning log: report the card once it has actually been seen. Sub mode
   // ranks and displays a different score, so it is a separate surface.
-  const { rfpId, score } = m;
+  const { rfpId, resultKey } = m;
   const surface = subMode ? "matches_sub" : "matches";
   useEffect(() => {
     if (!cardRef.current) return;
-    return observeImpression(cardRef.current, { surface, rfpId, score, position: position + 1 });
-  }, [surface, rfpId, score, position]);
+    return observeImpression(cardRef.current, { surface, rfpId, resultKey, position: position + 1 });
+  }, [surface, rfpId, resultKey, position]);
 
   return (
     <div

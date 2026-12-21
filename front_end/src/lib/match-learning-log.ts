@@ -4,6 +4,7 @@
 // Never throws: a logging failure (including the tables not being migrated
 // yet) must not affect the user's request.
 
+import { createHash } from "crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { matchImpressions, matchOutcomes, matchState, rfpCache } from "@/db/schema";
@@ -12,12 +13,15 @@ import { getFullProfile } from "@/db/queries/profile";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
-const SURFACES = ["matches", "matches_sub", "detail"] as const;
+const SURFACES = ["matches", "matches_sub", "detail", "detail_sub"] as const;
+// "_sub" surfaces show the subcontractor score and breakdown, so what the user
+// saw is sub_score, not score_total.
 export type ImpressionSurface = (typeof SURFACES)[number];
 
 export interface ShownItem {
   rfpId: string;
-  score: number;
+  /** matchResultKey() of the result the user was looking at. */
+  resultKey: string;
   position: number | null;
 }
 
@@ -53,14 +57,14 @@ export function parseImpressionBody(
   const out = new Map<string, ShownItem>();
   for (const raw of items) {
     if (!raw || typeof raw !== "object") continue;
-    const { rfpId, score, position } = raw as Record<string, unknown>;
+    const { rfpId, resultKey, position } = raw as Record<string, unknown>;
     if (typeof rfpId !== "string" || !rfpId || rfpId.length > MAX_RFP_ID_LEN) continue;
-    if (typeof score !== "number" || !Number.isFinite(score)) continue;
-    if (surface !== "detail") {
+    if (typeof resultKey !== "string" || !resultKey) continue;
+    if (surface === "matches" || surface === "matches_sub") {
       if (!Number.isInteger(position) || (position as number) < 1 || (position as number) > 100_000) continue;
-      out.set(rfpId, { rfpId, score, position: position as number });
+      out.set(rfpId, { rfpId, resultKey, position: position as number });
     } else {
-      out.set(rfpId, { rfpId, score, position: null });
+      out.set(rfpId, { rfpId, resultKey, position: null });
     }
   }
   return { surface: surface as ImpressionSurface, items: [...out.values()] };
@@ -88,10 +92,22 @@ export function impressionFeatures(m: MatchResult) {
 }
 
 /**
+ * Identifies the features of a result, so the server can tell whether what it
+ * is about to log is what the user saw. The total alone isn't enough: features
+ * can change under the same total, and it is 0 for every prime-ineligible RFP.
+ */
+export function matchResultKey(m: MatchResult): string {
+  return createHash("sha256")
+    .update(JSON.stringify(impressionFeatures(m)))
+    .digest("base64url")
+    .slice(0, 16);
+}
+
+/**
  * Log the RFPs a user was just shown. Category scores come from the server,
  * not the client. Returns the number of rows written.
  *
- * A row is skipped when the score the user saw differs from the one we'd log
+ * A row is skipped when the result the user saw differs from the one we'd log
  * (a rescore landed in between): wrong features are worse than a missing row.
  */
 export async function logMatchImpressions(
@@ -119,7 +135,7 @@ export async function logMatchImpressions(
     const values = rows.flatMap((r) => {
       const item = shown.get(r.rfp.id);
       const m = cached(r) ?? (profile ? matchV2(profile, r.rfp) : null);
-      if (!item || !m?.weightsVersion || !m.modelVersion || m.score !== item.score) return [];
+      if (!item || !m?.weightsVersion || !m.modelVersion || matchResultKey(m) !== item.resultKey) return [];
       return [
         {
           userId,
@@ -158,7 +174,7 @@ export async function logMatchOutcome(o: {
       .select({ id: matchImpressions.id })
       .from(matchImpressions)
       .where(and(eq(matchImpressions.userId, o.userId), eq(matchImpressions.rfpId, o.rfpId)))
-      .orderBy(sql`${matchImpressions.surface} <> 'detail' DESC`, desc(matchImpressions.shownAt))
+      .orderBy(sql`${matchImpressions.surface} IN ('matches', 'matches_sub') DESC`, desc(matchImpressions.shownAt))
       .limit(1);
     await db.insert(matchOutcomes).values({
       impressionId: impression?.id ?? null,

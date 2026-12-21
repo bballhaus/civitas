@@ -410,7 +410,7 @@ export const matchImpressions = pgTable(
     // be derived at training time without a daily sweep.
     rfpDeadline: timestamp("rfp_deadline", { withTimezone: true }),
     shownAt: timestamp("shown_at", { withTimezone: true }).notNull().defaultNow(),
-    surface: text("surface").notNull(), // 'matches' | 'matches_sub' | 'detail'
+    surface: text("surface").notNull(), // ImpressionSurface in lib/match-learning-log.ts
     position: integer("position"), // 1 = top of the list; null on 'detail'
     scoreTotal: real("score_total").notNull(), // 0-100, as displayed
     tier: text("tier").notNull(),

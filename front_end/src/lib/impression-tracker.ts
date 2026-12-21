@@ -21,8 +21,8 @@ interface ShownCard {
   /** "matches_sub" when the list shows and ranks by the subcontractor score. */
   surface: "matches" | "matches_sub";
   rfpId: string;
-  /** Prime match score, even in sub mode. The server skips the row if it no longer matches. */
-  score: number;
+  /** Result on display. The server skips the row if it has since changed. */
+  resultKey: string;
   /** 1 = top of the list. */
   position: number;
 }
@@ -32,6 +32,7 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let queue: ShownCard[] = [];
 const seen = new Set<string>();
 const cards = new Map<Element, ShownCard>();
+const pendingSends = new Set<Promise<void>>();
 const dwellTimers = new Map<Element, ReturnType<typeof setTimeout>>();
 
 function clearDwell(el: Element): void {
@@ -46,7 +47,12 @@ function getObserver(): IntersectionObserver {
     (entries) => {
       for (const e of entries) {
         clearDwell(e.target);
-        if (e.isIntersecting) {
+        // isIntersecting alone can be true for a sliver of the card.
+        if (
+          e.isIntersecting &&
+          e.intersectionRatio >= VISIBLE_RATIO &&
+          document.visibilityState === "visible"
+        ) {
           dwellTimers.set(e.target, setTimeout(() => markShown(e.target), DWELL_MS));
         }
       }
@@ -54,9 +60,18 @@ function getObserver(): IntersectionObserver {
     { threshold: VISIBLE_RATIO },
   );
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void flush();
+    if (document.visibilityState === "hidden") {
+      for (const el of [...dwellTimers.keys()]) clearDwell(el);
+      flush();
+      return;
+    }
+    // Re-observing reports each card's current visibility, restarting dwell.
+    for (const el of cards.keys()) {
+      observer?.unobserve(el);
+      observer?.observe(el);
+    }
   });
-  window.addEventListener("pagehide", () => void flush());
+  window.addEventListener("pagehide", flush);
   return observer;
 }
 
@@ -65,41 +80,40 @@ function markShown(el: Element): void {
   const card = cards.get(el);
   if (!card) return;
   // Once per page visit, unless a rescore changed what the user is looking at.
-  const key = `${card.surface}:${card.rfpId}:${card.score}`;
+  const key = `${card.surface}:${card.rfpId}:${card.resultKey}`;
   if (seen.has(key)) return;
   seen.add(key);
   queue.push(card);
-  if (queue.length >= MAX_BATCH) void flush();
+  if (queue.length >= MAX_BATCH) flush();
   else flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS);
 }
 
-async function flush(): Promise<void> {
+function flush(): void {
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = null;
   if (queue.length === 0) return;
   const items = queue;
   queue = [];
-  await Promise.all(
-    (["matches", "matches_sub"] as const).map((surface) => {
-      const batch = items.filter((i) => i.surface === surface);
-      return batch.length > 0
-        ? send({
-            surface,
-            items: batch.map(({ rfpId, score, position }) => ({ rfpId, score, position })),
-          })
-        : undefined;
-    }),
-  );
+  for (const surface of ["matches", "matches_sub"] as const) {
+    const batch = items
+      .filter((i) => i.surface === surface)
+      .map(({ rfpId, resultKey, position }) => ({ rfpId, resultKey, position }));
+    if (batch.length > 0) void send({ surface, items: batch });
+  }
 }
 
-async function send(body: unknown): Promise<void> {
+function send(body: unknown): Promise<void> {
   // keepalive lets the request outlive a navigation or tab close.
-  await fetch(ENDPOINT, {
+  const sent: Promise<void> = fetch(ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     keepalive: true,
-  }).catch(() => {});
+  })
+    .then(() => {}, () => {})
+    .finally(() => pendingSends.delete(sent));
+  pendingSends.add(sent);
+  return sent;
 }
 
 /** Watch a match card. Returns the cleanup function. */
@@ -124,19 +138,25 @@ export async function confirmImpression(el: Element | null): Promise<void> {
   if (!el) return;
   clearDwell(el);
   markShown(el);
+  flush();
+  // Includes a batch the timer sent just before the click.
   await Promise.race([
-    flush(),
+    Promise.all(pendingSends),
     new Promise<void>((resolve) => setTimeout(resolve, CONFIRM_TIMEOUT_MS)),
   ]);
 }
 
 /** Call when the list page unmounts. */
 export function endImpressionSession(): void {
-  void flush();
+  flush();
   seen.clear();
 }
 
 /** The user opened an RFP's detail page, possibly from an email link. */
-export function logDetailImpression(rfpId: string, score: number): void {
-  void send({ surface: "detail", items: [{ rfpId, score }] });
+export function logDetailImpression(
+  surface: "detail" | "detail_sub",
+  rfpId: string,
+  resultKey: string,
+): void {
+  void send({ surface, items: [{ rfpId, resultKey }] });
 }

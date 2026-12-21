@@ -1,6 +1,6 @@
 // POST /api/match/impressions — record which matches the user was shown.
 //
-// Body: { surface: "matches" | "detail", items: [{ rfpId, score, position? }] }
+// Body: { surface: ImpressionSurface, items: [{ rfpId, resultKey, position? }] }
 // Sent by lib/impression-tracker.ts; feeds match_impressions (training data
 // for learned weights, see docs/Matching-Finetuning.md § 3.1).
 
