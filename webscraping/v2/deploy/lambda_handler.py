@@ -516,7 +516,6 @@ def _handle_single_site(site_id, event, context):
     default_batch_size = 100 if site_id.startswith("sam_gov") else 40
     batch_size = event.get("batch_size", default_batch_size)
     skip_enrich = event.get("skip_enrich", False)
-    include_awarded = event.get("include_awarded", False)
     # Learned by the first batch that works, then passed down the chain. A
     # caller can also set it to stop early.
     expected_total = event.get("expected_total")
@@ -559,7 +558,6 @@ def _handle_single_site(site_id, event, context):
                     "batch_offset": next_offset,
                     "batch_size": batch_size,
                     "skip_enrich": skip_enrich,
-                    "include_awarded": include_awarded,
                     "expected_total": total,
                     "failed_batches": failures,
                 })
@@ -591,7 +589,6 @@ def _handle_single_site(site_id, event, context):
                 batch_offset=batch_offset,
                 batch_size=batch_size,
                 skip_enrich=skip_enrich,
-                include_awarded=include_awarded,
             )
         )
     except Exception as e:
@@ -839,7 +836,6 @@ def _handle_run_all(event, context):
             "batch_offset": 0,
             "batch_size": SAM_GOV_BATCH_SIZE,
             "skip_enrich": skip_enrich,
-            "include_awarded": include_awarded,
         })
 
     if agentic_sites:
