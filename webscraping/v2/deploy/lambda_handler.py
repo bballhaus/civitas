@@ -776,13 +776,16 @@ def _handle_run_all(event, context):
         and not sid.startswith("bidsync_")
         and not sid.startswith("planetbids_")
         and not sid.startswith("opengov_")
-        and not sid.startswith("sam_gov")
+        and not (sid.startswith("sam_gov") and not include_awarded)
         and sid not in spec_driven_sites
     ]
     # SAM.gov returns 200+ bids that each get AI enrichment. One full scrape
-    # ran past the 15-minute limit and saved nothing (2026-12-21), so it goes
-    # through the batched single-site chain instead.
-    sam_gov_sites = [s for s in all_sites if s.startswith("sam_gov")]
+    # ran past the 15-minute limit and saved nothing (2026-12-21), so normal
+    # runs send it through the batched single-site chain. Award runs keep the
+    # full scrape: batches can't mark archived notices closed.
+    sam_gov_sites = [
+        s for s in all_sites if s.startswith("sam_gov") and not include_awarded
+    ]
 
     # Per-source batch sizes — tuned so a single Lambda invocation comfortably
     # scrapes one batch within the 15-min budget.
