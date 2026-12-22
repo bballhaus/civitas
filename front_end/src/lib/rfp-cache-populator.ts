@@ -22,7 +22,7 @@ import { getS3Client, getBucket, getObjectJSON } from "@/lib/s3";
 import { withOfficialNaics } from "@/lib/official-naics";
 import { pacificDateString, parseDeadline } from "@/lib/parse-deadline";
 import { requiredLicenses } from "@/lib/license-classes";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 // Same shape as the V2EnrichedEvent in app/api/events/route.ts. Repeated
 // here so the populator can live without depending on Next.js route code.
@@ -292,11 +292,26 @@ export async function loadAndMirrorOneSource(
 // One manifest worth of upserts. Extracted so both the CLI populator and
 // the live `/api/events/` write-through can share the same SQL — and so
 // the per-manifest loop above stays readable.
-const officialNaicsChanged = sql`coalesce(excluded.raw->'official_naics_codes', '[]'::jsonb) <> coalesce(${rfpCache.raw}->'official_naics_codes', '[]'::jsonb)`;
+//
+// `raw` keeps the codes each manifest came with, so comparing it with the new
+// manifest shows whether the source changed. The naics_codes column can't: the
+// tagger and the critic rewrite it.
+const codesIn = (raw: SQL, key: string) =>
+  sql`coalesce(nullif(${raw}->${sql.raw(`'${key}'`)}, 'null'::jsonb), '[]'::jsonb)`;
+const oldRaw = sql`${rfpCache.raw}`;
+const newRaw = sql`excluded.raw`;
 
-// Tagging adds codes to the ones an agency published. Keep them while the
-// published codes stay the same.
-const nextNaicsCodes = sql`case when ${officialNaicsChanged} or excluded.raw->'official_naics_codes' is null or excluded.raw->'official_naics_codes' = '[]'::jsonb or ${rfpCache.scopeSummary} is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`;
+// Codes the agency published win. Without any, go by the ones the scraper read.
+const sourceNaicsChanged = sql`(
+  ${codesIn(newRaw, "official_naics_codes")} <> ${codesIn(oldRaw, "official_naics_codes")}
+  or (
+    ${codesIn(newRaw, "official_naics_codes")} = '[]'::jsonb
+    and ${codesIn(newRaw, "naics_codes")} <> ${codesIn(oldRaw, "naics_codes")}
+  )
+)`;
+
+// Keep tagged and corrected codes until the source's own codes change.
+const nextNaicsCodes = sql`case when ${sourceNaicsChanged} or ${rfpCache.scopeSummary} is null or array_length(${rfpCache.naicsCodes}, 1) is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`;
 
 // Whether anything buildRfpEmbeddingText reads is different in the new row.
 // Keep the two in step: a field missing here leaves Specialty scoring old text.
@@ -306,7 +321,7 @@ const embeddingInputsChanged = sql`(
   or ${rfpCache.deliverables} is distinct from excluded.deliverables
   or ${rfpCache.raw}->'attachment_rollup'->>'summary' is distinct from excluded.raw->'attachment_rollup'->>'summary'
   or ${rfpCache.naicsCodes} is distinct from (${nextNaicsCodes})
-  or ${officialNaicsChanged}
+  or ${sourceNaicsChanged}
 )`;
 
 export async function mirrorOneManifest(
@@ -334,10 +349,11 @@ export async function mirrorOneManifest(
           deadline: sql`excluded.deadline`,
           estimatedValueUsd: sql`excluded.estimated_value_usd`,
           capabilities: sql`excluded.capabilities`,
-          // When the published codes change, clear the summary so the row gets
-          // tagged again.
+          // When the source's codes change, clear the summary and audit date so
+          // the row gets tagged and checked again.
           naicsCodes: nextNaicsCodes,
-          scopeSummary: sql`case when ${officialNaicsChanged} then null else ${rfpCache.scopeSummary} end`,
+          scopeSummary: sql`case when ${sourceNaicsChanged} then null else ${rfpCache.scopeSummary} end`,
+          naicsCritiquedAt: sql`case when ${sourceNaicsChanged} then null else ${rfpCache.naicsCritiquedAt} end`,
           certificationsRequired: sql`excluded.certifications_required`,
           licensesRequired: sql`excluded.licenses_required`,
           setAsideLockout: sql`excluded.set_aside_lockout`,

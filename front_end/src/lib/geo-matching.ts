@@ -333,7 +333,7 @@ export function haversineMiles(a: Coord, b: Coord): number {
 
 export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
   const text = withoutStreets(raw);
-  const full = text.toLowerCase();
+  const full = text.toLowerCase().replace(/\s+/g, " ").trim();
   const lower = full.replace(REGIONS_NAMING_A_CITY, " ");
   const norm = normalizeText(lower);
 
@@ -372,7 +372,7 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
 
   // 3. Check metro/region alias
   for (const [alias, canonical] of Object.entries(REGION_ALIASES)) {
-    if (hasWord(full, alias)) {
+    if (normalizeText(full) === alias || hasWord(full, alias)) {
       return {
         region: canonical,
         isCalifornia: true,
@@ -448,6 +448,18 @@ export function matchWorkAreas(
     }
 
     const areaPlace = resolveCaliforniaPlace(area.name);
+
+    // The same region, whatever each side calls it ("Greater LA").
+    if (areaPlace.region && areaPlace.region === rfpPlace.region) {
+      consider({
+        matched: true,
+        strength: "region",
+        score: 0.9,
+        matchedArea: area,
+        detail: `${rfpLocation} is your ${area.name} region.`,
+      });
+      continue;
+    }
 
     // 3. Explicit radiusMiles takes strict precedence over county/region
     // fallback when both coordinates resolve to known cities. When the RFP

@@ -113,6 +113,13 @@ describe("travel limit", () => {
     assert.equal(resolveCaliforniaPlace("Oakland, San Francisco Bay Area").city, "oakland");
     assert.equal(resolveCaliforniaPlace("Greater Los Angeles").region, "greater los angeles");
   });
+  it("matches the same region under another name, and ignores extra spaces", () => {
+    assert.equal(isWithinTravelLimit("Greater LA, CA", [place("metro", "Greater Los Angeles")], 0), true);
+    assert.equal(isWithinTravelLimit("Bay Area, CA", [place("metro", "Greater Los Angeles")], 0), false);
+    for (const text of ["Bay  Area, CA", "Bay-Area, CA", "San Francisco  Bay Area"]) {
+      assert.equal(resolveCaliforniaPlace(text).region, "bay area", text);
+    }
+  });
   it("doesn't rule out an RFP that names only the region a listed place is in", () => {
     assert.equal(isWithinTravelLimit("Bay Area, California", [oakland], 0), true);
     assert.equal(isWithinTravelLimit("Bay Area, California", [place("city", "San Diego")], 30), false);
