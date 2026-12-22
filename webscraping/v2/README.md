@@ -268,7 +268,11 @@ fit inside the 15-minute budget. Batch sizes used by `mode=all`:
 - **SAM.gov**: 25 events per invocation. Most notices carry several
   documents, and enrichment averaged about 18 seconds per bid (2026-12-21):
   both one full scrape of 223 bids and a batch of 50 ran past the 15-minute
-  limit and saved nothing. Batches never close missing bids, so a withdrawn SAM.gov
+  limit and saved nothing. A basic SAM.gov key allows 10 requests a day, so
+  batches share each 100-bid listing page through S3
+  (`scrapes/v2/cache/sam_gov/<source>/<query hash>/page_<n>.json`, reused for
+  6 hours): a full run of 223 bids makes 3 requests instead of 9. Full
+  scrapes don't use the cache. Batches never close missing bids, so a withdrawn SAM.gov
   notice stays open until its deadline passes.
 - **Bonfire, LA RAMP**: not batched in `mode=all`. Each runs as one full
   scrape. Invoked directly as a single site, SAM.gov defaults to 25 per

@@ -17,7 +17,9 @@ Authentication:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html as html_lib
+import json
 import logging
 import re
 import time
@@ -26,7 +28,12 @@ from typing import Any, AsyncIterator, Optional
 
 import requests
 
-from webscraping.v2.config import resolve_sam_gov_api_key
+from webscraping.v2.config import (
+    S3_BUCKET,
+    S3_V2_PREFIX,
+    get_s3_client,
+    resolve_sam_gov_api_key,
+)
 from webscraping.v2.models import (
     Award,
     ContactInfo,
@@ -53,6 +60,9 @@ _MAX_PAGE_SIZE = 1000
 _DEFAULT_PAGE_SIZE = 100
 _DEFAULT_LOOKBACK_DAYS = 364  # Max 1-year window allowed by SAM.gov v2 so long-running open bids aren't dropped
 _DEFAULT_MAX_EVENTS = 1000
+# A basic SAM.gov key allows 10 requests a day, and every batch used to fetch
+# its own listing page. Batches now share each page through S3 for this long.
+_PAGE_CACHE_MAX_AGE_SECONDS = 6 * 3600
 
 _PTYPE_MAP = {
     "solicitation": "RFP",
@@ -288,6 +298,7 @@ class SAMGovScraper(BaseScraper):
         batch_size: Optional[int] = None,
         include_awarded: bool = False,
         api_key: Optional[str] = None,
+        use_page_cache: bool = False,
     ):
         super().__init__(site_config)
         cfg = site_config.config or {}
@@ -301,6 +312,7 @@ class SAMGovScraper(BaseScraper):
         self.batch_offset = batch_offset
         self.batch_size = batch_size
         self.include_awarded = include_awarded
+        self.use_page_cache = use_page_cache
         self.total_available: int = 0
 
     def _get_api_key(self) -> str:
@@ -456,6 +468,56 @@ class SAMGovScraper(BaseScraper):
             },
         )
 
+    def _page_cache_key(self, params: dict[str, Any]) -> str:
+        """S3 key for one listing page. The query (minus the key) picks the
+        folder, so a different window or ptype never reads another's page."""
+        query = {k: v for k, v in params.items() if k not in ("api_key", "offset")}
+        digest = hashlib.sha1(
+            json.dumps(query, sort_keys=True).encode()
+        ).hexdigest()[:16]
+        return (
+            f"{S3_V2_PREFIX}cache/sam_gov/{self.source_id}/{digest}/"
+            f"page_{params['offset']}.json"
+        )
+
+    def _read_cached_page(self, key: str) -> Optional[dict[str, Any]]:
+        try:
+            resp = get_s3_client().get_object(Bucket=S3_BUCKET, Key=key)
+            age = (datetime.now(timezone.utc) - resp["LastModified"]).total_seconds()
+            if age > _PAGE_CACHE_MAX_AGE_SECONDS:
+                return None
+            data = json.loads(resp["Body"].read())
+            return data if isinstance(data, dict) else None
+        except Exception as e:
+            # A missing or unreadable copy just means asking SAM.gov.
+            logger.debug(f"[{self.source_id}] No cached page {key}: {e}")
+            return None
+
+    def _write_cached_page(self, key: str, data: dict[str, Any]) -> None:
+        try:
+            get_s3_client().put_object(
+                Bucket=S3_BUCKET,
+                Key=key,
+                Body=json.dumps(data).encode(),
+                ContentType="application/json",
+            )
+        except Exception as e:
+            logger.warning(f"[{self.source_id}] Could not cache page {key}: {e}")
+
+    async def _fetch_page(self, params: dict[str, Any]) -> dict[str, Any]:
+        """One listing page, from the shared S3 copy when a recent one exists."""
+        key = self._page_cache_key(params) if self.use_page_cache else None
+        if key:
+            cached = await asyncio.to_thread(self._read_cached_page, key)
+            if cached is not None:
+                logger.info(f"[{self.source_id}] Using cached page {params['offset']}")
+                return cached
+        await self.async_throttle()
+        data = await asyncio.to_thread(self._request_json, SAM_API_URL, params)
+        if key and data.get("opportunitiesData"):
+            await asyncio.to_thread(self._write_cached_page, key, data)
+        return data
+
     async def scrape(self) -> AsyncIterator[RawScrapedEvent]:
         api_key = self._get_api_key()
         now = datetime.now(timezone.utc)
@@ -487,8 +549,7 @@ class SAMGovScraper(BaseScraper):
             if not self.include_awarded:
                 params["rdlfrom"] = posted_to
 
-            await self.async_throttle()
-            data = await asyncio.to_thread(self._request_json, SAM_API_URL, params)
+            data = await self._fetch_page(params)
             self.total_available = int(data.get("totalRecords") or 0)
             raw_rows = data.get("opportunitiesData") or []
             if not raw_rows:

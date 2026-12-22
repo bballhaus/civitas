@@ -836,7 +836,10 @@ async def run_site_batch(
     elif site_id.startswith("sam_gov"):
         from webscraping.v2.scrapers.sam_gov import SAMGovScraper
         scraper = SAMGovScraper(
-            config, batch_offset=batch_offset, batch_size=batch_size
+            config,
+            batch_offset=batch_offset,
+            batch_size=batch_size,
+            use_page_cache=True,
         )
     elif config.scraper_type == ScraperType.SPEC_DRIVEN:
         from webscraping.v2.scrapers.spec_driven import SpecDrivenScraper
