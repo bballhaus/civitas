@@ -279,10 +279,18 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   return failures;
 }
 
-// Rows synced before licenses_required was read only have it in raw.
+// Read from the RFP's own wording when there is any: the stored entries may
+// predate the current rules, and don't say which classes were alternatives.
 function requiredLicenseEntries(rfp: RfpCacheRow): string[] {
-  const listed = rfp.licensesRequired?.length ? rfp.licensesRequired : rawLicenseRequirements(rfp.raw);
-  return requiredLicenses({ licenses_required: listed }) ?? [];
+  const certifications = (rfp.raw as { certifications?: unknown } | null | undefined)?.certifications;
+  return (
+    requiredLicenses({
+      licenses_required: rawLicenseRequirements(rfp.raw),
+      certifications: Array.isArray(certifications) ? certifications.filter((c) => typeof c === "string") : [],
+    }) ??
+    rfp.licensesRequired ??
+    []
+  );
 }
 
 // More than one class in an entry means any of them qualifies.
@@ -291,11 +299,9 @@ function lacksLicense(profile: FullProfile, rfp: RfpCacheRow, req: string): bool
   const accepted = parseLicenseClasses(req);
   if (accepted.length === 0 || accepted.some((c) => held.has(c))) return false;
   const others = requiredLicenseEntries(rfp).map(parseLicenseClasses);
-  // Part of an alternative the vendor meets: "C-12" next to "A or C-12".
-  if (accepted.every((c) => others.some((o) => o.length > 1 && o.includes(c) && o.some((x) => held.has(x))))) return false;
-  // Class A covers paving and grading, so an RFP that lists A and C-12 doesn't
-  // need both from an A contractor.
-  return !(accepted.includes("C-12") && held.has("A") && others.some((o) => o.includes("A")));
+  // Class A covers paving and grading, so an RFP that requires A and C-12
+  // doesn't need both from an A contractor.
+  return !(accepted.includes("C-12") && held.has("A") && others.some((o) => o.join() === "A"));
 }
 
 // Null when the vendor set no travel limit or the RFP gives no location. A
@@ -365,13 +371,21 @@ export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRe
   // Show the RFP's own wording, plus any stored class that wording doesn't cover.
   const raw = rawLicenseRequirements(rfp.raw);
   const covered = new Set(requiredLicenses({ licenses_required: raw }));
+  const entries = requiredLicenseEntries(rfp);
+  const missing = (c: string) => {
+    // A class dropped as a repeat of an alternative is met when that is.
+    const repeats = entries.includes(c) ? [] : entries.filter((e) => e.split(" or ").includes(c));
+    return repeats.length > 0
+      ? repeats.every((e) => lacksLicense(profile, rfp, e))
+      : lacksLicense(profile, rfp, c);
+  };
   for (const text of raw) {
     const classes = requiredLicenses({ licenses_required: [text] });
     if (!classes) add("License", text, "unrecognized");
-    else add("License", text, classes.some((c) => lacksLicense(profile, rfp, c)) ? "missing" : "met");
+    else add("License", text, classes.some(missing) ? "missing" : "met");
   }
-  for (const c of rfp.licensesRequired ?? []) {
-    if (!covered.has(c)) add("License", c, lacksLicense(profile, rfp, c) ? "missing" : "met");
+  for (const c of entries) {
+    if (!covered.has(c)) add("License", c, missing(c) ? "missing" : "met");
   }
 
   const held = heldCertifications(profile);

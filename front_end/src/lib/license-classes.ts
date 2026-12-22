@@ -82,9 +82,15 @@ export function requiredLicenses(event: {
   certifications?: string[] | null;
 }): string[] | null {
   const out = new Set<string>();
+  // Classes from a clause naming several licenses ("A and C-12"), which are
+  // required even if an alternative also names them.
+  const mandatory = new Set<string>();
   const add = (text: string, classes: string[]) => {
     if (classes.length < 2 || !/\bor\b/i.test(text)) {
-      classes.forEach((c) => out.add(c));
+      classes.forEach((c) => {
+        out.add(c);
+        if (classes.length > 1) mandatory.add(c);
+      });
       return;
     }
     // "(C-10 or C-20) and C-36": each side of the "and" must be met.
@@ -93,8 +99,12 @@ export function requiredLicenses(event: {
       .map((part) => parseLicenseClasses(part.replace(/[()]/g, " ")).filter((c) => classes.includes(c)))
       .filter((g) => g.length > 0);
     const covered = new Set(groups.flat());
-    if (classes.every((c) => covered.has(c))) groups.forEach((g) => out.add(g.join(" or ")));
-    else out.add(classes.join(" or "));
+    if (classes.every((c) => covered.has(c))) {
+      groups.forEach((g) => {
+        out.add(g.join(" or "));
+        if (g.length === 1) mandatory.add(g[0]);
+      });
+    } else out.add(classes.join(" or "));
   };
   for (const text of event.licenses_required ?? []) add(text, parseLicenseClasses(text));
   // Manifests from before licenses_required existed mixed licenses into
@@ -104,8 +114,9 @@ export function requiredLicenses(event: {
     add(text, parseLicenseClasses(text).filter((c) => c !== "DIR"));
   }
   // Extraction often lists "Class A" and "Class C-12" as well as the "Class A or
-  // C-12" they came from. The alternative is what the RFP asks for.
+  // C-12" they came from. The alternative is what the RFP asks for, so drop
+  // classes that were only ever listed by themselves.
   const inAlternative = new Set([...out].filter((c) => c.includes(" or ")).flatMap((c) => c.split(" or ")));
-  const required = [...out].filter((c) => !inAlternative.has(c));
+  const required = [...out].filter((c) => mandatory.has(c) || !inAlternative.has(c));
   return required.length > 0 ? required : null;
 }

@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hardRequirements, isThinlyScored, matchV2, MIN_KNOWN_WEIGHT, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { requiredLicenses } from "../license-classes";
 import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import means from "@/data/embedding-means.json";
 import type { FullProfile } from "@/db/queries/profile";
@@ -819,9 +820,9 @@ test("hard requirements: a missing row appears exactly when prime is blocked", (
 });
 
 test("an A contractor isn't ruled out of paving by how the licenses are listed", () => {
-  const blocked = (held: string[], licensesRequired: string[]) => {
+  const blocked = (held: string[], licenses_required: string[]) => {
     const profile = makeProfile({ licenses: held.map(license) });
-    const rfp = makeRfp({ licensesRequired });
+    const rfp = makeRfp({ licensesRequired: requiredLicenses({ licenses_required }), raw: { licenses_required } });
     const gate = matchV2(profile, rfp).gateFailures.some((g) => g.startsWith("Missing license"));
     const row = hardRequirements(profile, rfp).some((r) => r.label === "License" && r.status === "missing");
     assert.equal(gate, row, "the eligibility list agrees with the gate");
@@ -834,6 +835,12 @@ test("an A contractor isn't ruled out of paving by how the licenses are listed",
   assert.equal(blocked(["A"], ["C-12"]), true); // C-12 named on its own
   assert.equal(blocked(["A"], ["A", "C-10"]), true);
   assert.equal(blocked(["C-8"], ["A", "C-12", "A or C-12"]), true);
+  // Options met elsewhere don't stand in for an alternative the vendor misses.
+  assert.equal(blocked(["B", "C-8"], ["A or B", "C-12 or C-8", "A or C-12"]), true);
+  const irrigation = ["(C-27 or C-36) for irrigation and C-27 for landscaping"];
+  assert.equal(blocked(["C-36"], irrigation), true);
+  assert.equal(blocked(["C-27"], irrigation), false);
+  assert.equal(blocked(["A"], ["(A or C-12) and C-12"]), true);
 });
 
 test("a small business meets a requirement that also lists micro businesses", () => {
