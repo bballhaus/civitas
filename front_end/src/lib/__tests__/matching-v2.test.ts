@@ -856,6 +856,9 @@ test("an A contractor isn't ruled out of paving by how the licenses are listed",
   assert.equal(blocked(["C-8", "C-27"], ["C-8/Class A (General Engineering) and C-27"]), false);
   assert.equal(blocked(["C-8", "C-10"], ["C-8/C-12 for paving, C-12 for grading, and C-10 for lighting"]), true);
   assert.equal(blocked(["C-8", "C-27"], ["C-8 or C-12 required. C-10 and one of the following: C-27; or C-36."]), true);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8 or Class A, General Engineering, and C-27"]), false);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8 or equivalent is acceptable\nC-10 and C-27 are also required."]), true);
+  assert.equal(blocked(["C-8"], ["1. C-8; 2. C-12; or 3. C-27."]), false);
   const irrigation = ["(C-27 or C-36) for irrigation and C-27 for landscaping"];
   assert.equal(blocked(["C-36"], irrigation), true);
   assert.equal(blocked(["C-27"], irrigation), false);

@@ -20,12 +20,12 @@ function normalize(text: string): string {
 }
 
 /** Each mention of a known class in normalized text, with its position. */
-function findClasses(s: string): { at: number; cls: string }[] {
+function findClasses(s: string): { at: number; cls: string; byName?: boolean }[] {
   // Entries requiredLicenses wrote: "A" or "A or C-12".
   const stored = s.split(" OR ").map((c) => c.trim());
   if (stored.every((c) => KNOWN.has(c))) return [...s.matchAll(/\b(?!OR\b)[A-Z][-\w]*/g)].map((m) => ({ at: m.index, cls: m[0] }));
 
-  const found: { at: number; cls: string }[] = [];
+  const found: { at: number; cls: string; byName?: boolean }[] = [];
 
   for (const m of s.matchAll(/\bC[-\s]?0?(\d{1,2})\b/g)) {
     // Extraction calls the paving license "C-11 Asphalt Paving". C-11 is elevators.
@@ -49,8 +49,8 @@ function findClasses(s: string): { at: number; cls: string }[] {
       }
     }
     // The classes by name: "General Engineering Contractor (A)".
-    for (const m of s.matchAll(/\bGENERAL ENGINEERING\b/g)) found.push({ at: m.index, cls: "A" });
-    for (const m of s.matchAll(/\bGENERAL BUILDING\b/g)) found.push({ at: m.index, cls: "B" });
+    for (const m of s.matchAll(/\bGENERAL ENGINEERING\b/g)) found.push({ at: m.index, cls: "A", byName: true });
+    for (const m of s.matchAll(/\bGENERAL BUILDING\b/g)) found.push({ at: m.index, cls: "B", byName: true });
     // A bare letter next to "license". "A" is also an article ("must hold a
     // license"), so it needs a word before it that an article wouldn't follow.
     const bare = [
@@ -86,7 +86,7 @@ type Operator = "and" | "or";
 type Stop = ";" | ".";
 // Every clause must be met, each by holding any one of its classes.
 type Clauses = string[][];
-type Token = Operator | "or equivalent" | "/" | "," | ";" | "." | "(" | ")" | { cls: string };
+type Token = Operator | "or equivalent" | "/" | "," | ";" | "." | "(" | ")" | { cls: string; byName?: boolean };
 
 // Trade names whose "and" doesn't join two licenses: "C-12 Earthwork and Paving".
 const TRADE_NAMES = new RegExp(
@@ -116,9 +116,10 @@ const TRADE_NAMES = new RegExp(
 );
 
 // A slash counts only right before a class: "C-8/C-12", not "Moving/Demolition".
-// A period ends a sentence after a class or a whole word, not after "No." or "Lic.".
+// A period ends a sentence after a class or a whole word, not after "No.",
+// "Lic." or the number of a list item ("2. C-12").
 const CONNECTORS =
-  /[()&,;]|(?<=\d|\)|\b[AB]|(?!DEPT|CERT|CALIF)[A-Z]{4,})\.(?=\s)|\/(?=\s*(?:CLASS\s+)?(?:C[-\s]?\d{1,2}|B-2|[AB])\b)|\b(?:PLUS|WITH|AS WELL AS|AND|OR(?:\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR))?)\b/g;
+  /[()&,;]|(?<=(?<!(?:^|(?<!\bC)[\s(;,])\d?)\d|\)|\b[AB]|(?!DEPT|CERT|CALIF)[A-Z]{4,})\.(?=\s)|\/(?=\s*(?:CLASS\s+)?(?:C[-\s]?\d{1,2}|B-2|[AB])\b)|\b(?:PLUS|WITH|AS WELL AS|AND|OR(?:\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR))?)\b/g;
 
 function connector(text: string): Token {
   if (text === "&") return "and";
@@ -135,7 +136,7 @@ function licenseClauses(text: string, keep: string[]): Clauses {
   const s = normalize(text);
   const outsideNames = s.replace(TRADE_NAMES, (name) => " ".repeat(name.length));
   const tokens = [
-    ...findClasses(s).filter((f) => keep.includes(f.cls)).map((f) => ({ at: f.at, token: { cls: f.cls } as Token })),
+    ...findClasses(s).filter((f) => keep.includes(f.cls)).map((f) => ({ at: f.at, token: { cls: f.cls, byName: f.byName } as Token })),
     ...[...outsideNames.matchAll(CONNECTORS)].map((m) => ({ at: m.index, token: connector(m[0]) })),
   ].sort((a, b) => a.at - b.at);
   // "Class B or equivalent with C-36" names nothing after the "or", but "C-8
@@ -144,7 +145,8 @@ function licenseClauses(text: string, keep: string[]): Clauses {
     tokens.flatMap(({ at, token }, i): Token[] => {
       if (token !== "or equivalent") return [token];
       const next = tokens[i + 1];
-      return typeof next?.token === "object" && !NEW_REQUIREMENT.test(s.slice(at, next.at)) ? ["or"] : [];
+      if (typeof next?.token !== "object") return [];
+      return [NEW_REQUIREMENT.test(s.slice(at, next.at)) ? "." : "or"];
     }),
   );
 }
@@ -155,8 +157,9 @@ function either(x: Clauses, y: Clauses): Clauses {
   return x.flatMap((a) => y.map((b) => [...new Set([...a, ...b])]));
 }
 
-// Anything between "or equivalent" and a class that starts a new requirement.
-const NEW_REQUIREMENT = /[,;.()]|\b(?:REQUIRED|MUST|SHALL|ALSO|IN ADDITION|INCLUDING|HOLD|FOR|TO)\b/;
+// Anything between "or equivalent" and a class that starts a new requirement,
+// as in "C-8 or equivalent is acceptable" with C-10 on the next line.
+const NEW_REQUIREMENT = /[,;.()\n]|\b(?:IS|ARE|WILL|MAY|ACCEPTABLE|ACCEPTED|ALLOWED|PERMITTED|REQUIRED|MUST|SHALL|ALSO|IN ADDITION|INCLUDING|HOLD|FOR|TO)\b/;
 
 function combine(tokens: Token[]): Clauses {
   const operands: { clauses: Clauses; op: Operator | null; stop: Stop | null }[] = [];
@@ -165,12 +168,15 @@ function combine(tokens: Token[]): Clauses {
   let stop: Stop | null = null;
   let comma = false;
   let mention = "";
-  const push = (clauses: Clauses) => {
+  let named = false;
+  const push = (clauses: Clauses, byName = false) => {
     if (clauses.length === 0) return;
     const last = operands.at(-1);
     // "Class A (General Engineering)" names one license twice.
-    const repeat = !op && !stop && !slash && !comma && mention === JSON.stringify(clauses);
+    // So does "Class A, General Engineering", but not "C-12 for paving, C-12 for grading".
+    const repeat = !op && !stop && !slash && (!comma || byName || named) && mention === JSON.stringify(clauses);
     mention = JSON.stringify(clauses);
+    named = byName;
     // "C-8/C-12" is one either/or, whatever the words around it join.
     if (slash && !op && !stop && last) last.clauses = either(last.clauses, clauses);
     else if (!repeat) operands.push({ clauses, op, stop });
@@ -196,7 +202,7 @@ function combine(tokens: Token[]): Clauses {
     } else if (token === "/") slash = true;
     else if (token === ",") comma = true;
     else if (token === "." || (token === ";" && stop !== ".")) stop = token;
-    else if (typeof token === "object") push([[token.cls]]);
+    else if (typeof token === "object") push([[token.cls]], token.byName);
   }
 
   // "A, B, or C-12": a comma means whatever its sentence goes on to say. A new
