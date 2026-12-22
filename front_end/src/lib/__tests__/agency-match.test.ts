@@ -21,6 +21,14 @@ test("recognizes agencies however the portal writes them", () => {
     ["State Teachers' Retirement Sys", "calstrs"],
     ["State Water Resources Control", "swrcb"],
     ["State Air Resources Board", "carb"],
+    ["Public Employees' Retirement", "calpers"],
+    ["Resources Recycling & Recovery", "calrecycle"],
+    ["State Dept Hlth Care Services", "dhcs"],
+    ["UCLA", "uc"],
+    ["UC Davis Medical Center", "uc"],
+    ["University of California, Davis", "uc"],
+    ["San Francisco Airport (Construction)", "sfo"],
+    ["Santa Clara Valley Transportation Authority", "vta"],
     ["Solano County", "solano_county"],
     ["County of Alameda, CA", "alameda_county"],
     ["The City of Anaheim", "anaheim_city"],
@@ -31,6 +39,8 @@ test("recognizes agencies however the portal writes them", () => {
 test("doesn't confuse agencies with similar names", () => {
   for (const agency of [
     "Department of Rehabilitation",
+    "Public Employment Relations Bd",
+    "Los Angeles Department of Transportation",
     "Homeland Security, Department Of - Base Alameda",
     "State of California",
   ]) assert.deepEqual(matches(agency), [], agency);
