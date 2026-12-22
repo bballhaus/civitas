@@ -6,7 +6,7 @@ The ordering is rough — most components carry weight, and the algorithm should
 
 > **Status (2026-12-21).** This page states goals, not behavior. What the matcher does today is in [Matching-Algorithm-v2](Matching-Algorithm-v2). Three places where the code does not yet match the goals below:
 >
-> - Capabilities currently weigh more than specialties (0.40 vs 0.10), and both are scored on NAICS codes.
+> - The Capability category (NAICS codes) still weighs more than Specialty (0.35 vs 0.20). Within Specialty, bread-and-butter work counts more than other capabilities.
 > - Security clearances are not a hard gate. Profiles don't record them, so the RFP page lists them for the vendor to check.
 > - Incumbent risk is live for one signal only: a vendor named in the RFP's own documents.
 

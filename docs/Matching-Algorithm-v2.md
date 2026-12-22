@@ -190,9 +190,9 @@ Weights (`WEIGHTS` in `matching-v2.ts`, sum 1.0):
 |---|:-:|---|
 | Capability | 0.35 | NAICS substitutability. Best match of any profile code against the RFP's first code × 0.75, plus best match against any other RFP code × 0.25, and never less than the first-code match alone. ≥0.85 strong, ≥0.55 partial, ≥0.30 weak; below that the score is fixed at 0.1 |
 | Scope | 0.15 | `estimated_value_usd` against the profile's min/max. In band 1.0, and no maximum means no upper limit; below half the minimum or above 1.5× the maximum 0.2; otherwise 0.6 |
-| Specialty | 0.20 | How close the RFP's scope is to the nearest specialty or capability on the profile, by embedding (see below). ≥0.7 strong, ≥0.4 partial, ≥0.15 weak |
+| Specialty | 0.20 | How close the RFP's scope is to the vendor's work, by embedding: 0.6 × the nearest specialty (their bread and butter) + 0.4 × the nearest specialty or capability (see below). ≥0.7 strong, ≥0.4 partial, ≥0.15 weak |
 | Complexity | 0.05 | Tier inferred from `deliverables` count + 2 × NAICS count (≥8 complex, ≥3 moderate, else simple). `simple_only` scores 1.0 on simple and 0.1 otherwise; `any` and `any_with_subs` are unknown: being open to everything says nothing about the RFP |
-| Agency | 0.10 | Substring match on agency name against `agency_relationships`. Prime with strength ≥4 scores 1.0, other prime 0.7, sub 0.5, anything else 0.2. An agency that isn't on the list scores 0; an empty list is unknown |
+| Agency | 0.10 | The RFP's agency against `agency_relationships`, allowing for how portals write names ([`lib/agency-match.ts`](../front_end/src/lib/agency-match.ts)). Prime with strength ≥4 scores 1.0, other prime 0.7, sub 0.5, anything else 0.2. An agency that isn't on the list scores 0; an empty list is unknown |
 | Location | 0.10 | `matchWorkAreas` against all work areas (see below). No match, or outside the travel limit, scores 0 |
 | Duration | 0.05 | Months parsed from the description ("18 months", "2 years"). With a `short` preference: ≤6 months 1.0, ≤12 months 0.6, longer 0.2. Other preferences are unknown |
 
@@ -235,11 +235,19 @@ doesn't match and neither it nor the agency can be placed, Location is
 unknown instead of 0.
 
 **Specialty.** `scoreSpecialty` compares the RFP's embedding with each
-specialty and capability on the profile and keeps the closest
+specialty and capability on the profile
 ([`lib/scope-similarity.ts`](../front_end/src/lib/scope-similarity.ts)).
+The closest specialty makes up 60% of the score, and the closest term of
+either kind the other 40%, so work that only matches a capability can't
+score above 0.4. A profile with no specialties is scored on its
+capabilities alone.
 NAICS 237990 covers levees, dredging and marinas alike; Capability
 scores the code, Specialty scores the work.
 
+- The 60/40 split comes from one blind test (2026-12-21): 103 local RFPs
+  labeled by Claude for a concrete contractor. Anything from 50/50 to 70/30
+  ranked about equally well, and better than treating every term alike.
+  It's one company, so recheck it against real users' saves and ratings.
 - Raw cosine puts related and unrelated pairs all between 0.55 and 0.75.
   Subtracting the average vector of each side first
   (`src/data/embedding-means.json`) removes what they share.
@@ -353,7 +361,7 @@ is the travel limit, which makes the vendor ineligible with a score of
   "requirementsToCheck": [],
   "softBonus": 0,
   "weightsVersion": "hand-tuned-2",
-  "modelVersion": "matching-v2.2"
+  "modelVersion": "matching-v2.3"
 }
 ```
 
@@ -499,7 +507,7 @@ weak?"
 Every card a user sees and every action they take is logged to
 `match_impressions` and `match_outcomes`, stamped with
 `WEIGHTS_VERSION` (`hand-tuned-2`) and `MODEL_VERSION`
-(`matching-v2.2`). A Bayesian choice model can fit weights to that log
+(`matching-v2.3`). A Bayesian choice model can fit weights to that log
 (`npm run weights:train`). See
 [Matching Fine-Tuning](Matching-Finetuning) for how it works.
 

@@ -42,6 +42,7 @@ import {
   lookupNaicsSimilarity,
   lookupNaicsSimilarityDetailed,
 } from "@/lib/naics-similarity";
+import { isSameAgency } from "@/lib/agency-match";
 import { closestTerm } from "@/lib/scope-similarity";
 import { NAICS_MAP } from "@/data/filter-options";
 
@@ -151,7 +152,7 @@ export interface MatchResult {
 // whenever a scorer's logic changes. Logged impressions carry both, and
 // training can't separate old scores from new ones without them.
 export const WEIGHTS_VERSION = "hand-tuned-2";
-export const MODEL_VERSION = "matching-v2.2";
+export const MODEL_VERSION = "matching-v2.3";
 export const WEIGHTS: Record<string, number> = {
   capability: 0.35,
   specialty: 0.2,
@@ -409,21 +410,36 @@ export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRe
 
 // Specialty = how close the RFP's scope is to the work the vendor names in
 // their specialties and capabilities, by embedding (lib/scope-similarity.ts).
+// How much of Specialty comes from the vendor's specialties alone ("What's your
+// bread and butter?"). The rest is the closest of everything they listed. In a
+// blind test on 103 labeled RFPs, anything from 0.5 to 0.7 ranked best.
+const BREAD_AND_BUTTER = 0.6;
+
 // One NAICS code covers levees, dredging and marinas alike; Capability scores
-// the code, this scores the work. The closest term counts, so listing more
-// kinds of work never lowers a score.
+// the code, this scores the work. Each part uses the closest term, so listing
+// more kinds of work never lowers it.
 function scoreSpecialty(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdown {
   const terms = [...profile.specialties, ...profile.capabilities];
   if (terms.length === 0) return neutral("Specialty", "No specialties or capabilities on profile.");
   const best = closestTerm(terms, rfp.embedding);
   if (!best) return neutral("Specialty", "Not compared with your specialties yet.");
 
-  const s = best.similarity;
-  const [status, detail]: [CategoryStatus, string] =
-    s >= 0.7 ? ["strong", `The work closely matches "${best.value}" on your profile.`]
-    : s >= 0.4 ? ["partial", `The work is similar to "${best.value}" on your profile.`]
-    : s >= 0.15 ? ["weak", `The work is loosely related to "${best.value}", the closest on your profile.`]
-    : ["missing", "The work isn't close to any specialty or capability on your profile."];
+  // Without a specialty to compare, go by capabilities alone.
+  const core = closestTerm(profile.specialties, rfp.embedding);
+  const s = core ? BREAD_AND_BUTTER * core.similarity + (1 - BREAD_AND_BUTTER) * best.similarity : best.similarity;
+  const status: CategoryStatus = s >= 0.7 ? "strong" : s >= 0.4 ? "partial" : s >= 0.15 ? "weak" : "missing";
+
+  const closeness = (n: number) => (n >= 0.7 ? "closely matches" : n >= 0.4 ? "is similar to" : "is loosely related to");
+  // Specialties come first in `terms` and win ties, so a different closest term
+  // is always a capability.
+  const detail =
+    status === "missing" ? "The work isn't close to any specialty or capability on your profile."
+    : !core ? `The work ${closeness(best.similarity)} "${best.value}" on your profile.`
+    : best.value === core.value ? `The work ${closeness(best.similarity)} "${best.value}", one of your specialties.`
+    : `The work ${closeness(best.similarity)} "${best.value}", one of your capabilities. ` +
+      (core.similarity >= 0.15
+        ? `It ${closeness(core.similarity)} your specialty "${core.value}".`
+        : "It isn't close to your specialties, which count more.");
   return {
     category: "Specialty",
     status,
@@ -674,13 +690,8 @@ function scoreAgency(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdown 
   if (profile.agencyRelationships.length === 0) {
     return neutral("Agency", "No agency history on profile.");
   }
-  const agencyLower = rfp.agency.toLowerCase();
-  const matches = profile.agencyRelationships.filter(
-    (r) =>
-      agencyLower.includes(r.agencyDisplay.toLowerCase()) ||
-      agencyLower.includes(r.agencyCanonical.toLowerCase()) ||
-      r.agencyDisplay.toLowerCase().includes(agencyLower),
-  );
+  const issuer = { agency: rfp.agency, sourceId: rfp.sourceId };
+  const matches = profile.agencyRelationships.filter((r) => isSameAgency(issuer, r));
   // Known, not unknown: the vendor listed their agencies and this isn't one.
   // Leaving it out would also rank it above agencies they've only subbed for.
   if (matches.length === 0) {

@@ -371,6 +371,22 @@ test("Specialty scores the work, not the NAICS code", () => {
   assert.ok(matchV2(levees, levee).score > matchV2(levees, marina).score);
 });
 
+test("Specialty counts bread-and-butter work more than other capabilities", () => {
+  const profile = makeProfile({
+    specialties: [named("Concrete foundations", vector("vendorTerm", 1))],
+    capabilities: [named("Equipment rental", vector("vendorTerm", 2))] as FullProfile["capabilities"],
+  });
+  const core = specialtyRow(profile, makeRfp({ embedding: vector("rfp", 1) }));
+  const other = specialtyRow(profile, makeRfp({ embedding: vector("rfp", 2) }));
+  assert.equal(core.status, "strong");
+  assert.equal(core.profileClaim, "Concrete foundations");
+  assert.equal(other.status, "partial");
+  assert.match(other.detail, /one of your capabilities.*specialties, which count more/);
+  // Someone who only listed capabilities isn't marked down for it.
+  const capsOnly = { ...profile, specialties: [] };
+  assert.equal(specialtyRow(capsOnly, makeRfp({ embedding: vector("rfp", 2) })).status, "strong");
+});
+
 test("Specialty uses the closest term, so naming more work never hurts", () => {
   const rfp = makeRfp({ embedding: vector("rfp", 1) });
   const one = makeProfile({ specialties: [named("Levee repair", vector("vendorTerm", 1))] });
