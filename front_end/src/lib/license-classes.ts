@@ -37,9 +37,10 @@ function findClasses(s: string): { at: number; cls: string }[] {
 
   // "Class A" / "Class B" are also commercial driver's licenses.
   if (!/\bCDL\b|\bDRIVER/.test(s)) {
-    // Covers "Class A", "Class A or B", "Class C-10 or B".
+    // Covers "Class A", "Class A or B", "Class C-10 or B", but not the article
+    // in "Class B and a valid C-36".
     const lists = s.matchAll(
-      /\b(?:CLASS(?:IFICATION)?|TYPE)\s*:?\s+((?:C[-\s]?\d{1,2}|B-2|[AB])\b(?:\s*(?:,|\/|&|\bOR\b|\bAND\b)\s*(?:(?:OR|AND|CLASS)\s+)*(?:C[-\s]?\d{1,2}|B-2|[AB])\b)*)/g,
+      /\b(?:CLASS(?:IFICATION)?|TYPE)\s*:?\s+((?:C[-\s]?\d{1,2}|B-2|[AB])\b(?:\s*(?:,|\/|&|\bOR\b|\bAND\b)\s*(?:(?:OR|AND|CLASS)\s+)*(?!A\s+(?:VALID|CURRENT|ACTIVE|SEPARATE|CLASS|DIR|C[-\s]?\d))(?:C[-\s]?\d{1,2}|B-2|[AB])\b)*)/g,
     );
     for (const list of lists) {
       const start = list.index + list[0].length - list[1].length;
@@ -84,16 +85,43 @@ export function rawLicenseRequirements(raw: unknown): string[] {
 type Operator = "and" | "or";
 // Every clause must be met, each by holding any one of its classes.
 type Clauses = string[][];
-type Token = Operator | "(" | ")" | { cls: string };
+type Token = Operator | "or equivalent" | "/" | "(" | ")" | { cls: string };
 
-// An "and" or "or" that belongs to a license's name or a stock phrase rather
-// than joining licenses: "C-12 Earthwork and Paving", "Class A or equivalent".
+// Trade names whose "and" doesn't join two licenses: "C-12 Earthwork and Paving".
+const TRADE_NAMES = new RegExp(
+  [
+    ["INSULATION", "ACOUSTICAL"],
+    ["HEATING", "STEAM"],
+    ["VENTILATING", "AIR"],
+    ["VENTILATION", "AIR"],
+    ["HEATING", "AIR"],
+    ["FRAMING", "ROUGH"],
+    ["MILLWORK", "FINISH"],
+    ["EARTHWORK", "PAVING"],
+    ["GRADING", "PAVING"],
+    ["PAVING", "GRADING"],
+    ["FLOORING", "FLOOR"],
+    ["MOVING", "DEMOLITION"],
+    ["LOCK", "SECURITY"],
+    ["PARKING", "HIGHWAY"],
+    ["PAINTING", "DECORATING"],
+    ["LATHING", "PLASTERING"],
+    ["TREE", "PALM"],
+    ["CERAMIC", "MOSAIC"],
+  ]
+    .map(([x, y]) => `\\b${x},?\\s*(?:&|\\bAND\\b)\\s*${y}\\b`)
+    .join("|"),
+  "g",
+);
+
+// A slash counts only right before a class: "C-8/C-12", not "Moving/Demolition".
 const CONNECTORS =
-  /[()&]|\b(?:PLUS|AS WELL AS|AND(?!\s+(?:PAVING|GRADING|EXCAVATI|ACOUSTIC|STEAM|FLOOR|PLASTERING|DECORATING|FINISH|HIGHWAY|ROUGH|AIR|SECURITY|ACTIVATING|MOSAIC))|OR(?!\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR)))\b/g;
+  /[()&]|\/(?=\s*(?:CLASS\s+)?(?:C[-\s]?\d{1,2}|B-2|[AB])\b)|\b(?:PLUS|AS WELL AS|AND|OR(?:\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR))?)\b/g;
 
 function connector(text: string): Token {
-  if (text === "(" || text === ")") return text;
-  return text === "OR" ? "or" : "and";
+  if (text === "(" || text === ")" || text === "/") return text;
+  if (text === "OR") return "or";
+  return text.startsWith("OR") ? "or equivalent" : "and";
 }
 
 /**
@@ -102,18 +130,41 @@ function connector(text: string): Token {
  */
 function licenseClauses(text: string, keep: string[]): Clauses {
   const s = normalize(text);
+  const outsideNames = s.replace(TRADE_NAMES, (name) => " ".repeat(name.length));
   const tokens = [
     ...findClasses(s).filter((f) => keep.includes(f.cls)).map((f) => ({ at: f.at, token: { cls: f.cls } as Token })),
-    ...[...s.matchAll(CONNECTORS)].map((m) => ({ at: m.index, token: connector(m[0]) })),
+    ...[...outsideNames.matchAll(CONNECTORS)].map((m) => ({ at: m.index, token: connector(m[0]) })),
   ].sort((a, b) => a.at - b.at);
-  return combine(tokens.map((t) => t.token));
+  // "Class A or equivalent, C-12" names nothing after the "or", but "C-8 or
+  // equivalent Class A" does.
+  return combine(
+    tokens.flatMap(({ at, token }, i): Token[] => {
+      if (token !== "or equivalent") return [token];
+      const next = tokens[i + 1];
+      return typeof next?.token === "object" && !/[,;]/.test(s.slice(at, next.at)) ? ["or"] : [];
+    }),
+  );
+}
+
+/** One clause list met by either of two: "A or (C-8 and C-12)" is met by "A or
+ * C-8" together with "A or C-12". */
+function either(x: Clauses, y: Clauses): Clauses {
+  return x.flatMap((a) => y.map((b) => [...new Set([...a, ...b])]));
 }
 
 function combine(tokens: Token[]): Clauses {
   const operands: { clauses: Clauses; op: Operator | null }[] = [];
   let op: Operator | null = null;
+  let slash = false;
   const push = (clauses: Clauses) => {
     const last = operands.at(-1);
+    // "C-8/C-12" is one either/or, whatever the words around it join.
+    if (slash && !op && last && clauses.length > 0) {
+      last.clauses = either(last.clauses, clauses);
+      slash = false;
+      return;
+    }
+    slash = false;
     // "Class A (General Engineering)" names one license twice.
     const repeat = !op && last && JSON.stringify(last.clauses) === JSON.stringify(clauses);
     if (clauses.length > 0 && !repeat) {
@@ -136,7 +187,8 @@ function combine(tokens: Token[]): Clauses {
     } else if (token === "and" || token === "or") {
       // With no license in between, the last one counts: "and/or".
       op = token;
-    } else if (token !== ")") push([[token.cls]]);
+    } else if (token === "/") slash = true;
+    else if (typeof token === "object") push([[token.cls]]);
   }
 
   // "A, B, or C-12": a comma means whatever the list goes on to say.
@@ -147,10 +199,7 @@ function combine(tokens: Token[]): Clauses {
     if (i === 0 || joined === "and") required.push([clauses]);
     else required.at(-1)!.push(clauses);
   });
-  // "A or (C-8 and C-12)" is met by "A or C-8" together with "A or C-12".
-  return required.flatMap((options) =>
-    options.reduce((all, b) => all.flatMap((x) => b.map((y) => [...new Set([...x, ...y])]))),
-  );
+  return required.flatMap((options) => options.reduce(either));
 }
 
 /**
@@ -166,7 +215,7 @@ export function requiredLicenses(event: {
   // required even if an alternative also names them.
   const mandatory = new Set<string>();
   const add = (text: string, classes: string[]) => {
-    if (classes.length < 2 || !/\bor\b/i.test(text)) {
+    if (classes.length < 2 || !/\bor\b|\/\s*(?:class\s+)?(?:c[-\s]?\d{1,2}|b-2|[ab])\b/i.test(text)) {
       classes.forEach((c) => {
         out.add(c);
         if (classes.length > 1) mandatory.add(c);

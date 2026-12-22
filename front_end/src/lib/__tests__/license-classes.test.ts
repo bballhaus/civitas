@@ -92,6 +92,17 @@ test("reads and/or wording between licenses, not inside their names", () => {
     ["Class A (General Engineering) or C-12", ["A or C-12"]],
     ["Class A or equivalent and C-12", ["A", "C-12"]],
     ["Class A or C-8, C-10, and C-12", ["A or C-8", "C-10", "C-12"]],
+    ["C-12 Earthwork & Paving, C-8 Concrete, or Class A", ["C-12 or C-8 or A"]],
+    ["C-8 & C-12, or Class A", ["C-8", "C-12 or A"]],
+    ["(C-10 or C-20) and Flooring (C-15)", ["C-10 or C-20", "C-15"]],
+    ["C-15 Flooring and Floor Covering or Class B", ["C-15 or B"]],
+    ["C-8 or equivalent Class A license and C-27", ["C-8 or A", "C-27"]],
+    ["C-8/C-12 and (C-27 or C-36)", ["C-8 or C-12", "C-27 or C-36"]],
+    ["C-8/C-12", ["C-8 or C-12"]],
+    ["Class B or a valid C-36", ["B or C-36"]],
+    ["Class B and a C-36 license", ["B", "C-36"]],
+    ["Class A or equivalent, C-10, and C-12", ["A", "C-10", "C-12"]],
+    ["C-21 Building Moving/Demolition and (Class A or B)", ["C-21", "A or B"]],
     ["A or B license and C-36", ["A or B", "C-36"]],
   ];
   for (const [text, expected] of cases) assert.deepEqual(requiredLicenses({ licenses_required: [text] }), expected, text);
