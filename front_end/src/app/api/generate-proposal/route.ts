@@ -11,6 +11,7 @@ import {
   loadUserStyleReferences,
   saveGeneratedDocument,
 } from "@/lib/generated-docs";
+import { eligibilityForPrompt, profileForPrompt, rfpForPrompt } from "@/lib/prompt-context";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -77,15 +78,18 @@ export async function POST(req: Request) {
     const resolvedRfpId =
       rfpId ?? (typeof providedRfp?.id === "string" ? providedRfp.id : undefined);
 
-    let rfpContext: Record<string, unknown> | null = providedRfp ?? null;
-    if (!rfpContext && resolvedRfpId) {
+    let rfpRow: typeof rfpCache.$inferSelect | null = null;
+    if (resolvedRfpId) {
       const [row] = await db
         .select()
         .from(rfpCache)
         .where(eq(rfpCache.id, resolvedRfpId))
         .limit(1);
-      if (row) rfpContext = row as unknown as Record<string, unknown>;
+      if (row) rfpRow = row;
     }
+
+    const rfpContext: Record<string, unknown> | null =
+      providedRfp ?? (rfpRow ? rfpForPrompt(rfpRow) : null);
 
     if (!rfpContext) {
       return NextResponse.json(
@@ -94,9 +98,11 @@ export async function POST(req: Request) {
       );
     }
 
-    const fullProfile =
-      providedProfile ??
-      ((await getFullProfile(auth.userId)) as unknown as Record<string, unknown> | null);
+    const fullProfile = await getFullProfile(auth.userId);
+    const profileContext =
+      providedProfile ?? (fullProfile ? profileForPrompt(fullProfile) : null);
+    const eligibility =
+      fullProfile && rfpRow ? `\n\n${eligibilityForPrompt(fullProfile, rfpRow)}` : "";
 
     let styleText = "";
     let styleFilenames: string[] = [];
@@ -116,8 +122,8 @@ export async function POST(req: Request) {
         : PROMPT_WITHOUT_STYLE;
 
     const userInput = isRefinement
-      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${fullProfile ? JSON.stringify(fullProfile, null, 2).slice(0, 8000) : "No profile"}\n\nCurrent draft proposal:\n---\n${currentProposal}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised proposal:`
-      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${fullProfile ? JSON.stringify(fullProfile, null, 2).slice(0, 8000) : "No company profile provided."}${
+      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No profile"}${eligibility}\n\nCurrent draft proposal:\n---\n${currentProposal}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised proposal:`
+      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 18000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No company profile provided."}${eligibility}${
           styleText.length > 0
             ? `\n\nSTYLE REFERENCE — Past Company Documents (mimic voice & formatting, never copy old client names):\n${styleText}`
             : ""

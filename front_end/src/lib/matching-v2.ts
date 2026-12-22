@@ -36,12 +36,13 @@ import {
   requiredLicenses,
 } from "@/lib/license-classes";
 import type { FullProfile } from "@/db/queries/profile";
-import { isWithinHardWorkAreas, matchWorkAreas, matchableLocation } from "@/lib/geo-matching";
+import { isWithinTravelLimit, matchWorkAreas, matchableLocation, travelLimit } from "@/lib/geo-matching";
 import type { RfpCacheRow } from "@/db/schema";
 import {
   lookupNaicsSimilarity,
   lookupNaicsSimilarityDetailed,
 } from "@/lib/naics-similarity";
+import { closestTerm } from "@/lib/scope-similarity";
 import { NAICS_MAP } from "@/data/filter-options";
 
 // ---------------------------------------------------------------------------
@@ -125,6 +126,8 @@ export interface MatchResult {
   // License and certification requirements we couldn't interpret; the user should check
   // them. Absent on results cached before this field existed.
   requirementsToCheck?: string[];
+  // Why softBonus isn't 0. Prime only. Absent on older cached results.
+  advantages?: Advantage[];
   // Provenance for the learning log. Optional because MatchResults cached in
   // match_state before these fields existed don't have them.
   softBonus?: number;
@@ -140,27 +143,29 @@ export interface MatchResult {
 
 // Capability is the NAICS-substitutes scorer (see data/naics-substitutes.json
 // + lib/naics-similarity.ts) — measures substitutability across related
-// codes via the curated matrix. Specialty is a direct-overlap preference
-// boost: fires only when the user's exact NAICS pick (from onboarding,
-// including LLM-inferred from free-text — see lib/profile-naics.ts) is in
-// the RFP's NAICS list. The two are paired by design: Capability says "you
-// CAN do this work," Specialty says "you specifically chose this." Scope
-// is the dollar-value/budget-band scorer (unchanged from v1).
+// codes via the curated matrix. Specialty compares the work itself with what
+// the vendor says they do (see scoreSpecialty). Scope is the
+// dollar-value/budget-band scorer (unchanged from v1).
 //
 // Bump WEIGHTS_VERSION whenever a value here changes, and MODEL_VERSION
 // whenever a scorer's logic changes. Logged impressions carry both, and
 // training can't separate old scores from new ones without them.
-export const WEIGHTS_VERSION = "hand-tuned-1";
-export const MODEL_VERSION = "matching-v2.1";
+export const WEIGHTS_VERSION = "hand-tuned-2";
+export const MODEL_VERSION = "matching-v2.2";
 export const WEIGHTS: Record<string, number> = {
-  capability: 0.4,
-  specialty: 0.1,
+  capability: 0.35,
+  specialty: 0.2,
   scope: 0.15,
-  complexity: 0.1,
+  complexity: 0.05,
   agency: 0.1,
   location: 0.1,
   duration: 0.05,
 };
+
+// Share of the total weight that must be known before a score can reach 100.
+// Below it, the unknown remainder counts as zero, so one trivially-met category
+// can't carry a match. Capability and specialty together clear it.
+export const MIN_KNOWN_WEIGHT = 0.5;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -183,7 +188,8 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
     scoreLocation(profile, rfp),
   ];
 
-  const softBonus = softCertBonus(profile, rfp);
+  const advantages = findAdvantages(profile, rfp);
+  const softBonus = Math.min(MAX_BONUS, advantages.reduce((sum, a) => sum + a.bonus, 0));
   const rawScore = aggregateWeighted(primeBreakdown) + softBonus;
   const score = clamp01to100(rawScore);
 
@@ -206,6 +212,7 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
     subTrack: sub,
     gateFailures,
     requirementsToCheck: findRequirementsToCheck(profile, rfp),
+    advantages,
     softBonus,
     weightsVersion: WEIGHTS_VERSION,
     modelVersion: MODEL_VERSION,
@@ -215,22 +222,22 @@ export function matchV2(profile: FullProfile, rfp: RfpCacheRow): MatchResult {
 // ---------------------------------------------------------------------------
 // Stage 1 — Hard gates (spec § 9.2). Each gate fires ONLY when the RFP
 // exposes the relevant field; otherwise we say "unknown" and let the gate
-// pass. Failures route to the sub track, not to a flat disqualification.
+// pass. Failures route to the sub track, except the travel limit, which
+// disqualifies outright.
 // ---------------------------------------------------------------------------
 
 function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   const failures: string[] = [];
 
+  // Travel limit, first because it also rules out subbing (see scoreAsSub).
+  if (travelLimitStatus(profile, rfp) === "missing") {
+    failures.push(`Outside your travel limit: ${rfp.location}`);
+  }
+
   // License class
-  // Rows synced before licenses_required was read only have it in raw.
-  const licenses = rfp.licensesRequired?.length
-    ? rfp.licensesRequired
-    : requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) });
-  if (licenses && licenses.length > 0) {
-    const missing = licenses.filter((req) => lacksLicense(profile, req));
-    if (missing.length > 0) {
-      failures.push(`Missing license class: ${missing.join(", ")}`);
-    }
+  const missingLicenses = requiredLicenseEntries(rfp).filter((req) => lacksLicense(profile, req));
+  if (missingLicenses.length > 0) {
+    failures.push(`Missing license class: ${missingLicenses.join(", ")}`);
   }
 
   // Required certifications. Only ones we recognize can disqualify; the rest
@@ -247,14 +254,6 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // at least one of the lockouts to be eligible as prime.
   if (setAsideStatus(rfp, held) === "missing") {
     failures.push(`Restricted to set-aside: ${rfp.setAsideLockout!.join(", ")}`);
-  }
-
-  // Hard work area — profile asserts "won't travel outside these" via the
-  // is_hard flag; if it's set on any row, the RFP location must match at least
-  // one of those rows (via direct match, CA county/region hierarchy, or radiusMiles).
-  if (hardLocationStatus(profile, rfp) === "missing") {
-    const hardAreas = profile.workAreas.filter((w) => w.isHard);
-    failures.push(`Outside your hard work area limit (${hardAreas.map((a) => a.name).join(", ")})`);
   }
 
   // Past gov experience gate. govExperience is a text[] — a profile claiming
@@ -279,6 +278,13 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   return failures;
 }
 
+// Rows synced before licenses_required was read only have it in raw.
+function requiredLicenseEntries(rfp: RfpCacheRow): string[] {
+  return rfp.licensesRequired?.length
+    ? rfp.licensesRequired
+    : (requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) }) ?? []);
+}
+
 // More than one class in an entry means any of them qualifies.
 function lacksLicense(profile: FullProfile, req: string): boolean {
   const held = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
@@ -286,14 +292,14 @@ function lacksLicense(profile: FullProfile, req: string): boolean {
   return accepted.length > 0 && !accepted.some((c) => held.has(c));
 }
 
-// Null when the vendor set no hard work area or the RFP gives no location. A
+// Null when the vendor set no travel limit or the RFP gives no location. A
 // location we can't place isn't proof it's outside the area.
-function hardLocationStatus(profile: FullProfile, rfp: RfpCacheRow): RequirementStatus | null {
-  const hardAreas = profile.workAreas.filter((w) => w.isHard);
-  if (hardAreas.length === 0 || !rfp.location) return null;
+function travelLimitStatus(profile: FullProfile, rfp: RfpCacheRow): RequirementStatus | null {
+  const limit = travelLimit(profile.workAreas);
+  if (!limit || !rfp.location) return null;
   const location = matchableLocation(rfp.location, rfp.agency);
-  if (location) return isWithinHardWorkAreas(location, hardAreas) ? "met" : "missing";
-  return matchWorkAreas(rfp.location, hardAreas).matched ? "met" : "unrecognized";
+  if (location) return isWithinTravelLimit(location, profile.workAreas, limit.radiusMiles) ? "met" : "missing";
+  return matchWorkAreas(rfp.location, profile.workAreas).matched ? "met" : "unrecognized";
 }
 
 function hasGovExperience(profile: FullProfile): boolean {
@@ -330,7 +336,7 @@ function findRequirementsToCheck(profile: FullProfile, rfp: RfpCacheRow): string
     (req) => parseLicenseClasses(req).length === 0,
   );
   const location =
-    hardLocationStatus(profile, rfp) === "unrecognized" ? [`Work location: ${rfp.location}`] : [];
+    travelLimitStatus(profile, rfp) === "unrecognized" ? [`Work location: ${rfp.location}`] : [];
   return [...new Set([...licenses, ...certs, ...setAsides, ...location])];
 }
 
@@ -383,7 +389,7 @@ export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRe
     if (typeof c === "string" && c.trim()) add("Clearance", c, "unrecognized");
   }
 
-  const location = hardLocationStatus(profile, rfp);
+  const location = travelLimitStatus(profile, rfp);
   if (location) add("Work location", rfp.location!, location);
 
   if (rfp.requiresPastGovExp === true) {
@@ -401,47 +407,31 @@ export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRe
 // Stage 2/3 — Range + semantic scorers
 // ---------------------------------------------------------------------------
 
-// Specialty = exact NAICS overlap between the user's onboarding picks and
-// the RFP's NAICS codes. Onboarding's specialty step populates
-// profile.naicsCodes via three paths (explicit catalog picks, exact title
-// matches, and Haiku-inferred free-text — see lib/profile-naics.ts), so
-// profile.naicsCodes IS the user's specialty list. A hit means "you
-// specifically chose this code as work you want," distinct from Capability
-// which scores substitutability across related codes via the matrix.
-//
-// On no overlap we return neutral (null score) so this row is dropped from
-// the weighted average — specialty is a preference boost when present, not
-// a penalty when absent.
-function scoreSpecialty(
-  profile: FullProfile,
-  rfp: RfpCacheRow,
-): CategoryBreakdown {
-  const profileCodes = profile.naicsCodes ?? [];
-  const rfpCodes = rfp.naicsCodes ?? [];
-  if (profileCodes.length === 0) {
-    return neutral("Specialty", "No NAICS specialties on profile.");
-  }
-  if (rfpCodes.length === 0) {
-    return neutral("Specialty", "RFP has no NAICS classification.");
-  }
+// Specialty = how close the RFP's scope is to the work the vendor names in
+// their specialties and capabilities, by embedding (lib/scope-similarity.ts).
+// One NAICS code covers levees, dredging and marinas alike; Capability scores
+// the code, this scores the work. The closest term counts, so listing more
+// kinds of work never lowers a score.
+function scoreSpecialty(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdown {
+  const terms = [...profile.specialties, ...profile.capabilities];
+  if (terms.length === 0) return neutral("Specialty", "No specialties or capabilities on profile.");
+  const best = closestTerm(terms, rfp.embedding);
+  if (!best) return neutral("Specialty", "Not compared with your specialties yet.");
 
-  const rfpSet = new Set(rfpCodes);
-  const overlap = profileCodes.filter((c) => rfpSet.has(c));
-  if (overlap.length === 0) {
-    return neutral("Specialty", "No direct NAICS overlap with your specialties.");
-  }
-
-  const code = overlap[0];
-  const title = NAICS_MAP[code] ?? code;
-  const extra = overlap.length > 1 ? ` (+${overlap.length - 1} more)` : "";
+  const s = best.similarity;
+  const [status, detail]: [CategoryStatus, string] =
+    s >= 0.7 ? ["strong", `The work closely matches "${best.value}" on your profile.`]
+    : s >= 0.4 ? ["partial", `The work is similar to "${best.value}" on your profile.`]
+    : s >= 0.15 ? ["weak", `The work is loosely related to "${best.value}", the closest on your profile.`]
+    : ["missing", "The work isn't close to any specialty or capability on your profile."];
   return {
     category: "Specialty",
-    status: "strong",
-    score: 1.0,
+    status,
+    score: s,
     weight: WEIGHTS.specialty,
-    detail: `Direct specialty match on NAICS ${code} (${title})${extra}.`,
-    rfpPhrase: `${code} ${title}`,
-    profileClaim: code,
+    detail,
+    rfpPhrase: rfp.title,
+    profileClaim: status === "missing" ? undefined : best.value,
   };
 }
 
@@ -454,8 +444,8 @@ function scoreSpecialty(
 // Score: for each profile NAICS code, find its best match against the
 // RFP's primary NAICS (weighted 2x) AND the best match against any RFP
 // secondary NAICS (weighted 1x). Then combine: primary_best * 0.75 +
-// secondary_best * 0.25. Captures the intuition that matching the prime
-// scope dominates but a sub-trade match still earns credit.
+// secondary_best * 0.25, but never less than primary_best. A sub-trade match
+// can add credit; lacking one (or the RFP listing none) isn't a penalty.
 function scoreCapability(
   profile: FullProfile,
   rfp: RfpCacheRow,
@@ -496,7 +486,7 @@ function scoreCapability(
     }
   }
 
-  const combined = bestPrimary.sim * 0.75 + bestSecondary.sim * 0.25;
+  const combined = Math.max(bestPrimary.sim, bestPrimary.sim * 0.75 + bestSecondary.sim * 0.25);
   const status: CategoryStatus =
     combined >= 0.85 ? "strong"
     : combined >= 0.55 ? "partial"
@@ -631,12 +621,12 @@ function scoreDuration(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
   }
   const pref = profile.durationPref;
   if (!pref) return neutral("Duration", "No duration preference set.");
+  // Being open to everything says nothing about this RFP.
+  if (pref !== "short") return neutral("Duration", "You're open to any duration, so this isn't scored.");
 
-  if (pref === "short" && months <= 6) return strong("Duration", "Short job, matches your preference.", 1.0);
-  if (pref === "short" && months <= 12) return partial("Duration", "Slightly longer than ideal.", 0.6);
-  if (pref === "short") return weak("Duration", "Longer than your preference.");
-  if (pref === "retention_ok") return strong("Duration", "Any duration accepted.", 1.0);
-  return strong("Duration", "Any duration accepted.", 1.0);
+  if (months <= 6) return strong("Duration", "Short job, matches your preference.", 1.0);
+  if (months <= 12) return partial("Duration", "Slightly longer than ideal.", 0.6);
+  return weak("Duration", "Longer than your preference.");
 }
 
 function parseDurationMonths(rfp: RfpCacheRow): number | null {
@@ -662,12 +652,11 @@ function scoreComplexity(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakd
   const pref = profile.complexityPref;
   if (!pref) return neutral("Complexity", "No complexity preference set.");
 
-  if (pref === "simple_only" && tier === "simple") return strong("Complexity", "Simple job, fits your preference.", 1.0);
-  if (pref === "simple_only") return { category: "Complexity", status: "weak", score: 0.1, weight: WEIGHTS.complexity, detail: `${tier} job, you prefer simple-only.` };
-  if (pref === "any_with_subs") return strong("Complexity", "Any complexity ok with subs.", 1.0);
-  // "any" means the user opted in to every tier — credit it as a full match.
-  if (pref === "any") return strong("Complexity", `${tier} complexity, fits your "any" preference.`, 1.0);
-  return partial("Complexity", `${tier} complexity, you said any.`, 0.7);
+  // Being open to everything says nothing about this RFP.
+  if (pref !== "simple_only") return neutral("Complexity", "You're open to any complexity, so this isn't scored.");
+
+  if (tier === "simple") return strong("Complexity", "Simple job, fits your preference.", 1.0);
+  return { category: "Complexity", status: "weak", score: 0.1, weight: WEIGHTS.complexity, detail: `${tier} job, you prefer simple-only.` };
 }
 
 function inferComplexityTier(rfp: RfpCacheRow): "simple" | "moderate" | "complex" | null {
@@ -692,7 +681,17 @@ function scoreAgency(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdown 
       agencyLower.includes(r.agencyCanonical.toLowerCase()) ||
       r.agencyDisplay.toLowerCase().includes(agencyLower),
   );
-  if (matches.length === 0) return neutral("Agency", "No prior work with this agency.");
+  // Known, not unknown: the vendor listed their agencies and this isn't one.
+  // Leaving it out would also rank it above agencies they've only subbed for.
+  if (matches.length === 0) {
+    return {
+      category: "Agency",
+      status: "missing",
+      score: 0,
+      weight: WEIGHTS.agency,
+      detail: "No prior work with this agency.",
+    };
+  }
 
   matches.sort((a, b) => b.strength - a.strength);
   const best = matches[0];
@@ -720,14 +719,26 @@ function scoreLocation(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
   if (profile.workAreas.length === 0) {
     return neutral("Location", "No work areas defined on profile.");
   }
+  if (travelLimitStatus(profile, rfp) === "missing") {
+    return {
+      category: "Location",
+      status: "missing",
+      score: 0,
+      weight: WEIGHTS.location,
+      detail: `${rfp.location} is outside your travel limit.`,
+    };
+  }
+  // Being in or near a listed place still counts when it's past the radius,
+  // which is measured from the middle of a city or county.
+  const areas = [...profile.workAreas, ...profile.workAreas.map((a) => ({ ...a, radiusMiles: null }))];
   // Try the stated location first: "California" can still match a statewide area.
-  let geo = matchWorkAreas(rfp.location, profile.workAreas);
+  let geo = matchWorkAreas(rfp.location, areas);
   if (!geo.matched) {
     const location = matchableLocation(rfp.location, rfp.agency);
     if (!location) {
       return neutral("Location", `Couldn't tell which city or county "${rfp.location}" is in, so it isn't scored.`);
     }
-    geo = matchWorkAreas(location, profile.workAreas);
+    geo = matchWorkAreas(location, areas);
   }
   if (geo.matched && geo.matchedArea) {
     const status: CategoryStatus =
@@ -757,21 +768,43 @@ function scoreLocation(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdow
 // weights instead of returning 0).
 
 // ---------------------------------------------------------------------------
-// Stage 4 — Soft cert bonus (spec § 9.5)
+// Stage 4 — Advantages: credentials that thin out the competition (spec § 9.5)
 // ---------------------------------------------------------------------------
 
-function softCertBonus(profile: FullProfile, rfp: RfpCacheRow): number {
-  const raw = rfp.raw as Record<string, unknown> | null | undefined;
-  const preferred =
-    raw && typeof raw === "object" && Array.isArray(raw.preferred_certs)
-      ? (raw.preferred_certs as string[])
-      : [];
-  if (preferred.length === 0) return 0;
+export interface Advantage {
+  label: string;
+  bonus: number; // 0..1, added to the weighted average
+}
+
+const MAX_BONUS = 0.15;
+
+function findAdvantages(profile: FullProfile, rfp: RfpCacheRow): Advantage[] {
+  const out: Advantage[] = [];
   const held = heldCertifications(profile);
-  const hits = preferred.filter(
-    (req) => parseCertifications(req).length > 0 && checkCertification(req, held) === "met",
+
+  // Only set-asides we can read, and only ones the vendor's own status meets:
+  // anyone can bid on a partial set-aside, but it still favors those who hold it.
+  const setAside = (rfp.setAsideLockout ?? []).find(
+    (label) =>
+      parseCertifications(label).length > 0 &&
+      checkSetAside(label.replace(/\bpartial\b/gi, ""), held) === "met",
   );
-  return Math.min(0.15, hits.length * 0.05);
+  if (setAside) out.push({ label: `You qualify for its set-aside or preference: ${setAside}`, bonus: 0.05 });
+
+  // Specialty trade classes. Most bidders hold A, B and DIR.
+  const trade = requiredLicenseEntries(rfp).find((req) => {
+    const accepted = parseLicenseClasses(req);
+    return accepted.length > 0 && accepted.every((c) => c.startsWith("C-")) && !lacksLicense(profile, req);
+  });
+  if (trade) out.push({ label: `You hold the specialty license it requires: ${trade}`, bonus: 0.03 });
+
+  const raw = rfp.raw as { preferred_certs?: unknown } | null | undefined;
+  for (const req of Array.isArray(raw?.preferred_certs) ? (raw.preferred_certs as string[]) : []) {
+    if (parseCertifications(req).length > 0 && checkCertification(req, held) === "met") {
+      out.push({ label: `You hold a certification it prefers: ${req}`, bonus: 0.05 });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -847,22 +880,25 @@ function scoreAsSub(
   // lockouts) don't apply. Sub eligibility is driven by NAICS overlap
   // (any RFP code at sim ≥ 0.3 via the substitutes matrix).
   //
+  // The travel limit is the exception: the vendor won't travel there in any role.
+  //
   // Sub-track weighting: capability (NAICS) gets the largest share because
   // the sub-eligibility floor is sim ≥ 0.3 against any RFP code (vs ≥ 0.5
   // against the primary for prime). Location stays important since subs
-  // are typically local. Specialty contributes when there's a direct NAICS
-  // pick overlap with the RFP.
+  // are typically local.
   const subCapability = { ...scoreCapabilityForSub(profile, rfp), weight: 0.4 };
   const subSpecialty = { ...scoreSpecialty(profile, rfp), weight: 0.25 };
   const subLocation = { ...scoreLocation(profile, rfp), weight: 0.25 };
   const subAgency = { ...scoreAgency(profile, rfp), weight: 0.1 };
   const breakdown = [subCapability, subSpecialty, subLocation, subAgency];
 
+  if (travelLimitStatus(profile, rfp) === "missing") return { eligible: false, score: 0, breakdown };
+
   const score = clamp01to100(aggregateWeighted(breakdown));
   // Eligible if any scored category is at least partial — the sub track
   // is permissive on purpose, designed to surface "you could play here"
-  // rather than gatekeep.
-  const eligible = breakdown.some((b) => b.status === "strong" || b.status === "partial");
+  // rather than gatekeep. Similar wording alone isn't evidence of that.
+  const eligible = [subCapability, subLocation, subAgency].some((b) => b.status === "strong" || b.status === "partial");
   return { eligible, score, breakdown };
 }
 
@@ -870,18 +906,22 @@ function scoreAsSub(
 // Aggregation helpers
 // ---------------------------------------------------------------------------
 
+function knownWeight(rows: CategoryBreakdown[]): number {
+  return rows.reduce((sum, r) => (r.score == null ? sum : sum + r.weight), 0);
+}
+
+/** Too little is known about the RFP or profile for the score to reach 100. */
+export function isThinlyScored(rows: CategoryBreakdown[]): boolean {
+  return knownWeight(rows) < MIN_KNOWN_WEIGHT;
+}
+
+// match-weight-model.ts repeats this formula with learnable weights; keep the
+// two in step.
 function aggregateWeighted(rows: CategoryBreakdown[]): number {
-  let weightedSum = 0;
-  let totalWeight = 0;
-  for (const r of rows) {
-    if (r.score == null) continue;
-    weightedSum += r.score * r.weight;
-    totalWeight += r.weight;
-  }
-  if (totalWeight === 0) return 0;
-  // Re-normalize to the full 0..1 range so unknown categories don't depress
-  // the final score artificially.
-  return weightedSum / totalWeight;
+  const weightedSum = rows.reduce((sum, r) => sum + (r.score ?? 0) * r.weight, 0);
+  // Re-normalize so a few unknown categories don't depress the score, down to
+  // the floor where there's too little evidence to extrapolate from.
+  return weightedSum / Math.max(knownWeight(rows), MIN_KNOWN_WEIGHT);
 }
 
 function clamp01to100(x: number): number {

@@ -12,7 +12,7 @@
 //
 // Pure functions, no I/O.
 
-import { WEIGHTS } from "@/lib/matching-v2";
+import { MIN_KNOWN_WEIGHT, WEIGHTS } from "@/lib/matching-v2";
 
 export const CATEGORIES = [
   "capability",
@@ -67,18 +67,31 @@ export function priorPosterior(weightSd = 0.5): Posterior {
   };
 }
 
-/** The matcher's weighted average (0..1) under the given parameters. */
-export function scoreUnder(params: number[], a: Pick<Alternative, "scores" | "softBonus">): number {
+/**
+ * The matcher's weighted average (0..1), what it divides by, and whether that is
+ * the MIN_KNOWN_WEIGHT floor. Weights here needn't sum to 1, so the floor is a
+ * share of their total.
+ */
+function weightedAverage(params: number[], scores: Alternative["scores"]) {
   let sum = 0;
-  let total = 0;
+  let known = 0;
+  let all = 0;
   for (let k = 0; k < K; k++) {
-    const x = a.scores[k];
-    if (x === null) continue;
     const w = Math.exp(params[k]);
+    all += w;
+    const x = scores[k];
+    if (x === null) continue;
     sum += w * x;
-    total += w;
+    known += w;
   }
-  return (total === 0 ? 0 : sum / total) + a.softBonus;
+  const floor = MIN_KNOWN_WEIGHT * all;
+  const divisor = Math.max(known, floor);
+  return { average: sum / divisor, divisor, floored: known < floor };
+}
+
+/** The matcher's score (0..1, plus bonus) under the given parameters. */
+export function scoreUnder(params: number[], a: Pick<Alternative, "scores" | "softBonus">): number {
+  return weightedAverage(params, a.scores).average + a.softBonus;
 }
 
 /** Weights summing to 1, in the shape of WEIGHTS. */
@@ -94,15 +107,15 @@ function utilities(params: number[], c: Choice): { u: number[]; du: number[][] }
   const u: number[] = [];
   const du: number[][] = [];
   for (const a of c.alternatives) {
-    const score = scoreUnder(params, a);
-    const average = score - a.softBonus;
+    const { average, divisor, floored } = weightedAverage(params, a.scores);
+    const score = average + a.softBonus;
     const lnPos = Math.log(a.position);
-    let total = 0;
-    for (let k = 0; k < K; k++) if (a.scores[k] !== null) total += Math.exp(params[k]);
     const g = new Array<number>(DIM).fill(0);
     for (let k = 0; k < K; k++) {
       const x = a.scores[k];
-      if (x !== null) g[k] = (scale * Math.exp(params[k]) * (x - average)) / total;
+      // At the floor, every weight moves the divisor, known or not.
+      const inDivisor = floored ? MIN_KNOWN_WEIGHT : x === null ? 0 : 1;
+      g[k] = (scale * Math.exp(params[k]) * ((x ?? 0) - average * inDivisor)) / divisor;
     }
     g[SCALE] = scale * score;
     g[ATTENTION] = -lnPos;

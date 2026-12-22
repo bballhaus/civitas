@@ -27,7 +27,8 @@ import {
   users,
   type RfpCacheRow,
 } from "@/db/schema";
-import { getFullProfile, type FullProfile } from "@/db/queries/profile";
+import { getFullProfile, refreshCompletenessScore, type FullProfile } from "@/db/queries/profile";
+import { refreshProfileEmbeddings } from "@/lib/embeddings";
 import { matchV2, type MatchResult } from "@/lib/matching-v2";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
@@ -66,7 +67,21 @@ export async function rescoreUserMatches(userId: string): Promise<RescoreSummary
       .where(and(gte(rfpCache.deadline, now), visibleRfpSourceClause()));
 
     await upsertScoredRows(userId, profile, rfps, now);
+    // /matches shows the stored percentage, which lags when its rules change.
+    await refreshCompletenessScore(profile);
     await clearPendingFlag(userId);
+
+    // Specialties without an embedding aren't scored. Fill them in after the
+    // first pass, so an embedding outage can't hold up the scores.
+    if ([...profile.specialties, ...profile.capabilities].some((t) => !t.embedding)) {
+      try {
+        await refreshProfileEmbeddings(userId);
+        const embedded = await getFullProfile(userId);
+        if (embedded) await upsertScoredRows(userId, embedded, rfps, now);
+      } catch (err) {
+        console.error(`[match-rescore] user ${userId}: specialties not embedded:`, err);
+      }
+    }
 
     const summary = { userId, rfpsScored: rfps.length, durationMs: Date.now() - t0 };
     console.log(`[match-rescore] user ${userId}: ${summary.rfpsScored} RFPs in ${summary.durationMs}ms`);
@@ -118,22 +133,33 @@ export async function rescoreRfpsForAllUsers(rfpIds: string[]): Promise<void> {
   }
 }
 
+/** Replace one user's cached result for one RFP. Never throws. */
+export async function rescoreUserRfp(profile: FullProfile, rfp: RfpCacheRow): Promise<void> {
+  try {
+    await upsertScoredRows(profile.userId, profile, [rfp], new Date());
+  } catch (err) {
+    console.error(`[match-rescore] user ${profile.userId}, RFP ${rfp.id} failed:`, err);
+  }
+}
+
 /**
  * Convenience for the sync-rfp-cache hook: rescore every user against every
  * RFP whose refreshedAt is >= the given cutoff (typically the start of the
  * sync call). This catches both inserts and updates without needing the
- * populator to return IDs.
+ * populator to return IDs. `alsoIds` adds RFPs that changed without being
+ * refreshed: the tagger also picks up rows left over from earlier syncs.
  */
-export async function rescoreRfpsRefreshedSince(cutoff: Date): Promise<void> {
+export async function rescoreRfpsRefreshedSince(cutoff: Date, alsoIds: string[] = []): Promise<void> {
   const rows = await db
     .select({ id: rfpCache.id })
     .from(rfpCache)
     .where(and(gte(rfpCache.refreshedAt, cutoff), visibleRfpSourceClause()));
-  if (rows.length === 0) {
+  const ids = [...new Set([...rows.map((r) => r.id), ...alsoIds])];
+  if (ids.length === 0) {
     console.log(`[match-rescore] no RFPs refreshed since ${cutoff.toISOString()}; skipping`);
     return;
   }
-  await rescoreRfpsForAllUsers(rows.map((r) => r.id));
+  await rescoreRfpsForAllUsers(ids);
 }
 
 /**

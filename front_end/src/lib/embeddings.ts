@@ -21,6 +21,7 @@ import {
   type RfpCacheRow,
 } from "@/db/schema";
 import { NAICS_MAP } from "@/data/filter-options";
+import { unchangedSince } from "@/lib/rfp-unchanged";
 
 const VOYAGE_URL = "https://api.voyageai.com/v1/embeddings";
 const MODEL = "voyage-3-large";
@@ -295,13 +296,16 @@ export async function refreshRfpEmbeddings(
 
   const texts = rows.map((r) => buildRfpEmbeddingText(r));
   const vectors = await embedBatch(texts, "document");
+  let embedded = 0;
   for (let i = 0; i < rows.length; i++) {
-    await db
+    const saved = await db
       .update(rfpCache)
       .set({ embedding: vectors[i], refreshedAt: new Date() })
-      .where(eq(rfpCache.id, rows[i].id));
+      .where(unchangedSince(rows[i]))
+      .returning({ id: rfpCache.id });
+    embedded += saved.length;
   }
-  return rows.length;
+  return embedded;
 }
 
 // ---------------------------------------------------------------------------

@@ -24,10 +24,11 @@
 
 import { withOfficialNaics } from "@/lib/official-naics";
 import Anthropic from "@anthropic-ai/sdk";
-import { eq, sql, or, isNull } from "drizzle-orm";
+import { sql, or, isNull } from "drizzle-orm";
 import { db } from "@/db/client";
 import { rfpCache } from "@/db/schema";
 import { NAICS_ENTRIES } from "@/data/filter-options";
+import { rfpContentColumns, unchangedSince, type RfpContent } from "@/lib/rfp-unchanged";
 
 const MODEL = "claude-haiku-4-5-20251001";
 const RFPS_PER_BATCH = 5;
@@ -152,25 +153,23 @@ async function tagBatch(
   }
 }
 
-async function persistTagging(rfpId: string, raw: unknown, tagging: RfpTagging) {
-  const codes = withOfficialNaics(raw, [tagging.primary_naics, ...tagging.secondary_naics]);
-  await db
+/** False when the RFP was amended while it was being tagged; nothing is saved. */
+async function persistTagging(row: RfpContent, tagging: RfpTagging): Promise<boolean> {
+  const codes = withOfficialNaics(row.raw, [tagging.primary_naics, ...tagging.secondary_naics]);
+  const saved = await db
     .update(rfpCache)
     .set({
       naicsCodes: codes,
       scopeSummary: tagging.scope_summary,
+      // Both fields feed the embedding, so have the next pass redo it.
+      embedding: null,
     })
-    .where(eq(rfpCache.id, rfpId));
+    .where(unchangedSince(row))
+    .returning({ id: rfpCache.id });
+  return saved.length > 0;
 }
 
-type RfpCandidateRow = {
-  id: string;
-  title: string;
-  description: string | null;
-  raw: unknown;
-};
-
-function toInputs(rows: RfpCandidateRow[]): RfpInput[] {
+function toInputs(rows: RfpContent[]): RfpInput[] {
   return rows.map((r) => {
     const raw = r.raw as Record<string, unknown> | null | undefined;
     const summary =
@@ -189,6 +188,7 @@ function toInputs(rows: RfpCandidateRow[]): RfpInput[] {
 export interface TagRunResult {
   rowsConsidered: number;
   tagged: number;
+  taggedIds: string[];
   lowConfidence: number;
   elapsedMs: number;
 }
@@ -200,12 +200,12 @@ interface RunOptions {
   log?: boolean;
 }
 
-async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Promise<TagRunResult> {
+async function runTagger(rows: RfpContent[], options: RunOptions = {}): Promise<TagRunResult> {
   const log = options.log ?? false;
   const startedAt = Date.now();
   if (rows.length === 0) {
     if (log) console.log("[tag] 0 RFPs to process");
-    return { rowsConsidered: 0, tagged: 0, lowConfidence: 0, elapsedMs: 0 };
+    return { rowsConsidered: 0, tagged: 0, taggedIds: [], lowConfidence: 0, elapsedMs: 0 };
   }
 
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -213,7 +213,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   }
 
   const inputs = toInputs(rows);
-  const rawById = new Map(rows.map((r) => [r.id, r.raw]));
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
 
   const batches: RfpInput[][] = [];
@@ -227,6 +227,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   let done = 0;
   let tagged = 0;
+  const taggedIds: string[] = [];
   let confLow = 0;
   const queue = batches.slice();
   async function worker() {
@@ -237,8 +238,9 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
       for (let i = 0; i < batch.length; i++) {
         const t = results[i];
         if (!t) continue;
-        await persistTagging(batch[i].id, rawById.get(batch[i].id), t);
+        if (!(await persistTagging(rowById.get(batch[i].id)!, t))) continue;
         tagged += 1;
+        taggedIds.push(batch[i].id);
         if (t.confidence === "low") confLow += 1;
       }
       done += 1;
@@ -256,6 +258,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   return {
     rowsConsidered: rows.length,
     tagged,
+    taggedIds,
     lowConfidence: confLow,
     elapsedMs: Date.now() - startedAt,
   };
@@ -275,12 +278,7 @@ export async function tagUntaggedRfps(
   options: { concurrency?: number; log?: boolean } = {},
 ): Promise<TagRunResult> {
   const rows = await db
-    .select({
-      id: rfpCache.id,
-      title: rfpCache.title,
-      description: rfpCache.description,
-      raw: rfpCache.raw,
-    })
+    .select(rfpContentColumns)
     .from(rfpCache)
     .where(
       or(
@@ -307,12 +305,7 @@ export async function tagAllRfps(
         sql`array_length(${rfpCache.naicsCodes}, 1) IS NULL`,
       );
   const baseQuery = db
-    .select({
-      id: rfpCache.id,
-      title: rfpCache.title,
-      description: rfpCache.description,
-      raw: rfpCache.raw,
-    })
+    .select(rfpContentColumns)
     .from(rfpCache);
   const rows = where
     ? await (options.limit ? baseQuery.where(where).limit(options.limit) : baseQuery.where(where))

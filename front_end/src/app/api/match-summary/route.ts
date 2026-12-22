@@ -20,8 +20,8 @@ Given:
 5) Optional attachment-derived key requirements and constraints (e.g., certifications, clearances, set-asides, geography)
 
 Important scoring context:
-- When an RFP does NOT specify a requirement for a category (e.g., no NAICS codes, no certifications), the user earns FULL points for that category. This means "no requirement = everyone qualifies" and is expected, not a flaw.
-- A high score on a generic RFP (few specific requirements) is normal — the user isn't penalized for requirements that don't exist.
+- When an RFP does NOT state something (e.g., no NAICS codes, no value), that category is unknown and isn't scored. Never describe an unknown category as a match.
+- When most categories are unknown, the score is held down because there is too little information to judge the fit. Say so instead of calling it a poor match.
 - Focus explanations on categories where there IS a specific RFP requirement and how the user matches or doesn't match.
 
 Your task: Write two plain text paragraphs (no headings or "Part 1/Part 2" labels).

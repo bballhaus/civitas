@@ -102,10 +102,11 @@ const RULES: CompletenessRule[] = [
   },
   {
     key: "scopeRange",
-    label: "Contract size band (both a minimum and a maximum)",
+    label: "Minimum contract size",
     weight: 5,
     section: "scope",
-    isDone: (p) => p.scopeMinUsd != null && p.scopeMaxUsd != null,
+    // No maximum is a real answer: the vendor takes jobs of any size above it.
+    isDone: (p) => p.scopeMinUsd != null,
   },
   {
     key: "durationPref",

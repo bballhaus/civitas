@@ -57,7 +57,7 @@ test("item points add up to 100", () => {
 });
 
 test("missing items explain the whole gap in the score", () => {
-  const p = { ...full, durationPref: null, primeVsSub: [], scopeMaxUsd: null };
+  const p = { ...full, durationPref: null, primeVsSub: [], scopeMinUsd: null };
   const missing = missingCompletenessItems(p);
   assert.deepEqual(
     missing.map((m) => m.key),
@@ -65,6 +65,12 @@ test("missing items explain the whole gap in the score", () => {
   );
   const gap = missing.reduce((sum, m) => sum + m.points, 0);
   assert.equal(computeCompletenessScore(p), Math.round(100 - gap));
+});
+
+test("a maximum contract size is optional", () => {
+  const p = { ...full, scopeMaxUsd: null };
+  assert.equal(computeCompletenessScore(p), 100);
+  assert.deepEqual(missingCompletenessItems(p), []);
 });
 
 test("a whitespace-only company name counts as missing", () => {

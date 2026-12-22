@@ -11,6 +11,7 @@
 // Vendor-identity widget at the top is unique to this page; everything
 // below is the wizard's step bodies wrapped in EditableSection.
 
+import { travelLimit } from "@/lib/geo-matching";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -663,20 +664,26 @@ function CertificationsRead({ profile }: { profile: FullProfile }) {
 }
 
 function WorkAreasRead({ profile }: { profile: FullProfile }) {
+  const limit = travelLimit(profile.workAreas);
   if (profile.workAreas.length === 0) {
     return <EmptyHint>No work areas yet. Click <strong>Edit</strong> to add cities.</EmptyHint>;
   }
   return (
-    <div className="flex flex-wrap gap-2">
-      {profile.workAreas.map((w) => (
-        <ReadOnlyChip key={w.id} variant={w.isHard ? "amber" : "blue"}>
-          {w.isHard && <span aria-label="hard limit">🔒</span>}
-          <span>{w.name}</span>
-          {w.isHard && w.radiusMiles != null && (
-            <span className="text-xs opacity-60">· {w.radiusMiles}mi</span>
-          )}
-        </ReadOnlyChip>
-      ))}
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        {profile.workAreas.map((w) => (
+          <ReadOnlyChip key={w.id} variant="blue">
+            <span>{w.name}</span>
+          </ReadOnlyChip>
+        ))}
+      </div>
+      <p className="text-sm text-slate-600">
+        {!limit
+          ? "No travel limit. Jobs elsewhere score lower but still show up."
+          : limit.radiusMiles > 0
+            ? `🔒 Won't travel more than ${limit.radiusMiles} miles outside these places.`
+            : "🔒 Won't travel outside these places."}
+      </p>
     </div>
   );
 }
@@ -852,12 +859,12 @@ function ProfileStrengthCard({
     {
       label: "NAICS industry codes",
       done: (profile.naicsCodes ?? []).length > 0,
-      impact: "40% of match score + prime eligibility gate",
+      impact: "35% of match score + prime eligibility gate",
     },
     {
       label: "Specialties & capabilities",
       done: profile.specialties.length > 0 && profile.capabilities.length > 0,
-      impact: "Powers semantic scope & deliverable matching",
+      impact: "20% of match score — compares your work with the RFP's scope",
     },
     {
       label: "Service areas / geography",
@@ -866,7 +873,7 @@ function ProfileStrengthCard({
     },
     {
       label: "Contract scope & budget band",
-      done: profile.scopeMinUsd !== null && profile.scopeMaxUsd !== null,
+      done: profile.scopeMinUsd !== null,
       impact: "15% of match score — avoids mismatched bid sizes",
     },
     {

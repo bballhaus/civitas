@@ -422,7 +422,7 @@ export const STEP_META = [
     short: "Geography",
     title: "Where do you work?",
     blurb:
-      "Cities, counties, metros, or whole states. Lock anywhere you absolutely won't travel outside.",
+      "List the cities you work in, and how far outside them you'll travel.",
     icon: "geography",
   },
   {

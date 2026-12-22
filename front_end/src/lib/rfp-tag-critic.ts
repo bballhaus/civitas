@@ -16,10 +16,11 @@
 
 import { withOfficialNaics } from "@/lib/official-naics";
 import Anthropic from "@anthropic-ai/sdk";
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { rfpCache } from "@/db/schema";
 import { NAICS_ENTRIES } from "@/data/filter-options";
+import { rfpContentColumns, unchangedSince } from "@/lib/rfp-unchanged";
 
 const MODEL = "claude-sonnet-4-6";
 const RFPS_PER_BATCH = 5;
@@ -177,13 +178,7 @@ export async function critiqueUncritiquedRfps(
   }
 
   const rows = await db
-    .select({
-      id: rfpCache.id,
-      title: rfpCache.title,
-      description: rfpCache.description,
-      naicsCodes: rfpCache.naicsCodes,
-      raw: rfpCache.raw,
-    })
+    .select(rfpContentColumns)
     .from(rfpCache)
     .where(
       and(
@@ -216,7 +211,7 @@ export async function critiqueUncritiquedRfps(
     };
   });
 
-  const rawById = new Map(rows.map((r) => [r.id, r.raw]));
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const batches: CritiqueInput[][] = [];
   for (let i = 0; i < inputs.length; i += RFPS_PER_BATCH) {
@@ -242,10 +237,10 @@ export async function critiqueUncritiquedRfps(
       for (let i = 0; i < batch.length; i++) {
         const r = results[i];
         if (!r) continue;
-        audited += 1;
         const item = batch[i];
+        const row = rowById.get(item.id)!;
         const originalCodes = [item.original_primary, ...item.original_secondary];
-        const newCodes = withOfficialNaics(rawById.get(item.id), [
+        const newCodes = withOfficialNaics(row.raw, [
           r.suggested_primary,
           ...r.suggested_secondary,
         ]);
@@ -253,22 +248,19 @@ export async function critiqueUncritiquedRfps(
           !r.agree &&
           (originalCodes.length !== newCodes.length ||
             originalCodes.some((c, idx) => c !== newCodes[idx]));
+        const saved = await db
+          .update(rfpCache)
+          .set({
+            naicsCritiquedAt: now,
+            ...(tagsChanged ? { naicsCodes: newCodes, embedding: null } : {}),
+          })
+          .where(unchangedSince(row))
+          .returning({ id: rfpCache.id });
+        if (saved.length === 0) continue; // amended or retagged meanwhile
+        audited += 1;
         if (tagsChanged) {
-          await db
-            .update(rfpCache)
-            .set({
-              naicsCodes: newCodes,
-              embedding: null,
-              naicsCritiquedAt: now,
-            })
-            .where(eq(rfpCache.id, item.id));
           changed += 1;
           changedIds.push(item.id);
-        } else {
-          await db
-            .update(rfpCache)
-            .set({ naicsCritiquedAt: now })
-            .where(eq(rfpCache.id, item.id));
         }
       }
       done += 1;
