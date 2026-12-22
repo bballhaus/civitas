@@ -24,6 +24,7 @@
 
 import {
   checkCertification,
+  checkListedCertification,
   checkSetAside,
   heldCertifications,
   isBidPaperwork,
@@ -152,7 +153,7 @@ export interface MatchResult {
 // whenever a scorer's logic changes. Logged impressions carry both, and
 // training can't separate old scores from new ones without them.
 export const WEIGHTS_VERSION = "hand-tuned-2";
-export const MODEL_VERSION = "matching-v2.3";
+export const MODEL_VERSION = "matching-v2.4";
 export const WEIGHTS: Record<string, number> = {
   capability: 0.35,
   specialty: 0.2,
@@ -236,7 +237,7 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   }
 
   // License class
-  const missingLicenses = requiredLicenseEntries(rfp).filter((req) => lacksLicense(profile, req));
+  const missingLicenses = requiredLicenseEntries(rfp).filter((req) => lacksLicense(profile, rfp, req));
   if (missingLicenses.length > 0) {
     failures.push(`Missing license class: ${missingLicenses.join(", ")}`);
   }
@@ -244,9 +245,8 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   // Required certifications. Only ones we recognize can disqualify; the rest
   // are surfaced through requirementsToCheck.
   const held = heldCertifications(profile);
-  const missingCerts = (rfp.certificationsRequired ?? []).filter(
-    (req) => checkCertification(req, held) === "missing",
-  );
+  const certs = rfp.certificationsRequired ?? [];
+  const missingCerts = certs.filter((req) => checkListedCertification(req, certs, held) === "missing");
   if (missingCerts.length > 0) {
     failures.push(`Missing certification(s): ${missingCerts.join(", ")}`);
   }
@@ -279,18 +279,29 @@ function checkHardGates(profile: FullProfile, rfp: RfpCacheRow): string[] {
   return failures;
 }
 
-// Rows synced before licenses_required was read only have it in raw.
+// Read from the RFP's own wording when there is any: the stored entries may
+// predate the current rules, and don't say which classes were alternatives.
 function requiredLicenseEntries(rfp: RfpCacheRow): string[] {
-  return rfp.licensesRequired?.length
-    ? rfp.licensesRequired
-    : (requiredLicenses({ licenses_required: rawLicenseRequirements(rfp.raw) }) ?? []);
+  const certifications = (rfp.raw as { certifications?: unknown } | null | undefined)?.certifications;
+  return (
+    requiredLicenses({
+      licenses_required: rawLicenseRequirements(rfp.raw),
+      certifications: Array.isArray(certifications) ? certifications.filter((c) => typeof c === "string") : [],
+    }) ??
+    rfp.licensesRequired ??
+    []
+  );
 }
 
 // More than one class in an entry means any of them qualifies.
-function lacksLicense(profile: FullProfile, req: string): boolean {
+function lacksLicense(profile: FullProfile, rfp: RfpCacheRow, req: string): boolean {
   const held = new Set(profile.licenses.map((l) => l.licenseClass.toUpperCase()));
   const accepted = parseLicenseClasses(req);
-  return accepted.length > 0 && !accepted.some((c) => held.has(c));
+  if (accepted.length === 0 || accepted.some((c) => held.has(c))) return false;
+  const others = requiredLicenseEntries(rfp).map(parseLicenseClasses);
+  // Class A covers paving and grading, so an RFP that requires A and C-12
+  // doesn't need both from an A contractor.
+  return !(accepted.includes("C-12") && held.has("A") && others.some((o) => o.join() === "A"));
 }
 
 // Null when the vendor set no travel limit or the RFP gives no location. A
@@ -360,19 +371,27 @@ export function hardRequirements(profile: FullProfile, rfp: RfpCacheRow): HardRe
   // Show the RFP's own wording, plus any stored class that wording doesn't cover.
   const raw = rawLicenseRequirements(rfp.raw);
   const covered = new Set(requiredLicenses({ licenses_required: raw }));
+  const entries = requiredLicenseEntries(rfp);
+  const missing = (c: string) => {
+    // A class dropped as a repeat of an alternative is met when that is.
+    const repeats = entries.includes(c) ? [] : entries.filter((e) => e.split(" or ").includes(c));
+    return repeats.length > 0
+      ? repeats.every((e) => lacksLicense(profile, rfp, e))
+      : lacksLicense(profile, rfp, c);
+  };
   for (const text of raw) {
     const classes = requiredLicenses({ licenses_required: [text] });
     if (!classes) add("License", text, "unrecognized");
-    else add("License", text, classes.some((c) => lacksLicense(profile, c)) ? "missing" : "met");
+    else add("License", text, classes.some(missing) ? "missing" : "met");
   }
-  for (const c of rfp.licensesRequired ?? []) {
-    if (!covered.has(c)) add("License", c, lacksLicense(profile, c) ? "missing" : "met");
+  for (const c of entries) {
+    if (!covered.has(c)) add("License", c, missing(c) ? "missing" : "met");
   }
 
   const held = heldCertifications(profile);
   for (const text of rfp.certificationsRequired ?? []) {
     if (!text.trim() || isBidPaperwork(text)) continue;
-    const status = checkCertification(text, held);
+    const status = checkListedCertification(text, rfp.certificationsRequired ?? [], held);
     // Older manifests list licenses here; the license rows above cover them.
     if (status === "unrecognized" && requiredLicenses({ certifications: [text] })) continue;
     add("Certification", text, status);
@@ -805,7 +824,7 @@ function findAdvantages(profile: FullProfile, rfp: RfpCacheRow): Advantage[] {
   // Specialty trade classes. Most bidders hold A, B and DIR.
   const trade = requiredLicenseEntries(rfp).find((req) => {
     const accepted = parseLicenseClasses(req);
-    return accepted.length > 0 && accepted.every((c) => c.startsWith("C-")) && !lacksLicense(profile, req);
+    return accepted.length > 0 && accepted.every((c) => c.startsWith("C-")) && accepted.some((c) => profile.licenses.some((l) => l.licenseClass.toUpperCase() === c));
   });
   if (trade) out.push({ label: `You hold the specialty license it requires: ${trade}`, bonus: 0.03 });
 

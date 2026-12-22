@@ -16,7 +16,7 @@
 
 import { withOfficialNaics } from "@/lib/official-naics";
 import Anthropic from "@anthropic-ai/sdk";
-import { and, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, or, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { rfpCache } from "@/db/schema";
 import { NAICS_ENTRIES } from "@/data/filter-options";
@@ -37,6 +37,7 @@ Known Haiku failure modes:
 3. Over-tags secondaries on single-trade RFPs. A janitorial RFP is just 561720, not 561720+561740+561790. Only add secondaries when they represent work the prime CANNOT skip.
 4. Picks ADJACENT INDUSTRY rather than EXACT WORK. "Software development for water management" is 541511 (Custom Programming), not 221310 (Water Supply). The work is programming.
 5. Fabricates trades on cryptic-title-only RFPs. If the title is a project code with no description, the primary should still be a best guess BUT secondaries should be empty.
+6. Tags PAVEMENT as PAINTING. Road, parking lot and airfield surface work (paving, overlays, slurry or chip seal, crack seal, lane striping) is 237310, or 238990 for a parking lot or driveway alone. It is never 238320 (Painting), which is for buildings and structures.
 
 For each tagging you'll get: rfp_id, title, description, attachment_summary, original_primary, original_secondary. Decide:
 - agree (bool): does the original tagging reflect the actual work being requested? Tolerate close calls (±1 sibling within a 4-digit group).
@@ -59,6 +60,15 @@ OUTPUT: Return ONLY a JSON array, one object per input RFP in the SAME ORDER. Ea
 
 NAICS CATALOG (use ONLY codes from this list):
 ${NAICS_LIST}`;
+
+// Until this date, each sync put the scraper's codes back over the corrected
+// ones on RFPs whose agency published none. Those rows already have an audit
+// date, so audit them once more; the new date takes them out of this set.
+const correctionsUndone = sql`(
+  ${rfpCache.naicsCritiquedAt} < '2026-12-22T04:40:00Z'
+  and to_jsonb(${rfpCache.naicsCodes}) = ${rfpCache.raw}->'naics_codes'
+  and coalesce(nullif(${rfpCache.raw}->'official_naics_codes', 'null'::jsonb), '[]'::jsonb) = '[]'::jsonb
+)`;
 
 interface CritiqueInput {
   id: string;
@@ -182,7 +192,7 @@ export async function critiqueUncritiquedRfps(
     .from(rfpCache)
     .where(
       and(
-        isNull(rfpCache.naicsCritiquedAt),
+        or(isNull(rfpCache.naicsCritiquedAt), correctionsUndone),
         isNotNull(rfpCache.scopeSummary),
         sql`array_length(${rfpCache.naicsCodes}, 1) >= 1`,
       ),

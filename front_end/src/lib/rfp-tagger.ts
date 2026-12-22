@@ -56,6 +56,8 @@ CRITICAL RULES:
 (C) Single-trade specialty work has the specialty as primary, no secondaries:
    "Asphalt overlay on Highway 95" → primary: 237310 (Highway, Street, and Bridge Construction)
 
+(C2) Road, parking lot and airfield surface work (paving, overlays, slurry or chip seal, crack seal, lane striping) is 237310, or 238990 for a parking lot or driveway alone. It is never 238320 (Painting), which is for buildings and structures.
+
 (D) Materials supply vs installation are DIFFERENT codes:
    "Purchase bulk asphalt" → 324121 (Asphalt Paving Mixture and Block Manufacturing — supplier code)
    "Apply asphalt overlay" → 237310 (Highway construction — installer code)

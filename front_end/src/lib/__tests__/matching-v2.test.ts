@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hardRequirements, isThinlyScored, matchV2, MIN_KNOWN_WEIGHT, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { requiredLicenses } from "../license-classes";
 import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
 import means from "@/data/embedding-means.json";
 import type { FullProfile } from "@/db/queries/profile";
@@ -816,4 +817,56 @@ test("hard requirements: a missing row appears exactly when prime is blocked", (
       assert.equal(!rows.some((r) => r.status === "missing"), primeEligible, JSON.stringify({ rows, gateFailures }));
     }
   }
+});
+
+test("an A contractor isn't ruled out of paving by how the licenses are listed", () => {
+  const blocked = (held: string[], licenses_required: string[]) => {
+    const profile = makeProfile({ licenses: held.map(license) });
+    const rfp = makeRfp({ licensesRequired: requiredLicenses({ licenses_required }), raw: { licenses_required } });
+    const gate = matchV2(profile, rfp).gateFailures.some((g) => g.startsWith("Missing license"));
+    const row = hardRequirements(profile, rfp).some((r) => r.label === "License" && r.status === "missing");
+    assert.equal(gate, row, "the eligibility list agrees with the gate");
+    return gate;
+  };
+  assert.equal(blocked(["A"], ["A", "C-12", "A or C-12"]), false);
+  assert.equal(blocked(["C-12"], ["A", "C-12", "A or C-12"]), false);
+  assert.equal(blocked(["A"], ["A", "C-12"]), false);
+  assert.equal(blocked(["C-12"], ["A", "C-12"]), true);
+  assert.equal(blocked(["A"], ["C-12"]), true); // C-12 named on its own
+  assert.equal(blocked(["A"], ["A", "C-10"]), true);
+  assert.equal(blocked(["C-8"], ["A", "C-12", "A or C-12"]), true);
+  // Options met elsewhere don't stand in for an alternative the vendor misses.
+  assert.equal(blocked(["B", "C-8"], ["A or B", "C-12 or C-8", "A or C-12"]), true);
+  for (const held of ["A", "C-12"]) assert.equal(blocked([held], ["C-12 Earthwork and Paving or Class A"]), false);
+  assert.equal(blocked(["A"], ["Class A or (C-8 and C-12)"]), false);
+  assert.equal(blocked(["C-8", "C-12"], ["Class A or (C-8 and C-12)"]), false);
+  assert.equal(blocked(["C-8"], ["Class A or (C-8 and C-12)"]), true);
+  assert.equal(blocked(["C-8"], ["(Class A or C-8) and C-12"]), true);
+  const pair = ["Class A or B, or (C-8 and C-12)"];
+  for (const held of [["A"], ["B"], ["C-8", "C-12"]]) assert.equal(blocked(held, pair), false);
+  for (const held of ["C-8", "C-12"]) assert.equal(blocked([held], pair), true);
+  assert.equal(blocked(["A", "C-10"], ["(Class A or C-8)\nand (C-10 and C-20)"]), true);
+  assert.equal(blocked(["C-10", "C-36", "C-38"], ["C-10 or C-20 and C-36 (plus C-38 and C-43)"]), true);
+  assert.equal(blocked(["C-8"], ["C-12 Earthwork & Paving, C-8 Concrete, or Class A"]), false);
+  assert.equal(blocked(["C-10"], ["(C-10 or C-20) and Flooring (C-15)"]), true);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8 or equivalent Class A license and C-27"]), false);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8/C-12 and (C-27 or C-36)"]), false);
+  assert.equal(blocked(["B", "C-10"], ["Class B or equivalent with C-36 and C-10"]), true);
+  assert.equal(blocked(["C-10"], ["C-8/C-12 license required; C-10 license required"]), true);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8/Class A (General Engineering) and C-27"]), false);
+  assert.equal(blocked(["C-8", "C-10"], ["C-8/C-12 for paving, C-12 for grading, and C-10 for lighting"]), true);
+  assert.equal(blocked(["C-8", "C-27"], ["C-8 or C-12 required. C-10 and one of the following: C-27; or C-36."]), true);
+  const irrigation = ["(C-27 or C-36) for irrigation and C-27 for landscaping"];
+  assert.equal(blocked(["C-36"], irrigation), true);
+  assert.equal(blocked(["C-27"], irrigation), false);
+  assert.equal(blocked(["A"], ["(A or C-12) and C-12"]), true);
+});
+
+test("a small business meets a requirement that also lists micro businesses", () => {
+  const blocked = (certificationsRequired: string[]) =>
+    matchV2(makeProfile({ certifications: [cert("sb")] }), makeRfp({ certificationsRequired }))
+      .gateFailures.some((g) => g.startsWith("Missing certification"));
+  assert.equal(blocked(["Small Business (SB)", "Micro Business"]), false);
+  assert.equal(blocked(["Micro Business"]), true);
+  assert.equal(blocked(["Small Business (SB)", "Micro Business (MB)", "DVBE"]), true);
 });

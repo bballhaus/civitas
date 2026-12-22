@@ -230,7 +230,8 @@ columns added since the original spec:
   `site_visit_at`, `award_date`, `contract_start`, `contract_end`,
   `key_dates_sources` — per-event key dates extracted from attachments.
 - `rfp_cache.naics_critiqued_at` — timestamp of the Sonnet critique
-  pass; rows with `NULL` are picked up by the daily critic cron.
+  pass; rows with `NULL` are picked up by the daily critic cron. It also
+  re-audits, once, rows whose corrected codes an older sync overwrote.
 - `rfp_tasks` (new table) — per-(user, RFP) bidding checklist.
 - `match_impressions` / `match_outcomes` (migration 0012) — append-only
   learning log. An impression stores the per-category scores a user was
