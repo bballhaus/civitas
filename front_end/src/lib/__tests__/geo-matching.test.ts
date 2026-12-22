@@ -102,6 +102,17 @@ describe("travel limit", () => {
     assert.equal(isWithinTravelLimit("Fremont, CA", [place("county", "Alameda County")], 1), true);
     assert.equal(isWithinTravelLimit("Fremont, CA", [place("region", "Bay Area")], 10), true);
   });
+  it("holds a county-only RFP to the radius unless a listed place is in that county", () => {
+    assert.equal(isWithinTravelLimit("Alameda County, CA", [oakland], 0), true);
+    assert.equal(isWithinTravelLimit("Marin County, CA", [oakland], 5), false);
+    assert.equal(isWithinTravelLimit("Marin County, CA", [oakland], 40), true);
+  });
+  it("reads San Francisco Bay Area as the region, not the city", () => {
+    assert.equal(isWithinTravelLimit("San Francisco Bay Area, CA", [oakland], 0), true);
+    assert.equal(isWithinTravelLimit("San Francisco, CA", [oakland], 0), false);
+    assert.equal(resolveCaliforniaPlace("Oakland, San Francisco Bay Area").city, "oakland");
+    assert.equal(resolveCaliforniaPlace("Greater Los Angeles").region, "greater los angeles");
+  });
   it("doesn't rule out an RFP that names only the region a listed place is in", () => {
     assert.equal(isWithinTravelLimit("Bay Area, California", [oakland], 0), true);
     assert.equal(isWithinTravelLimit("Bay Area, California", [place("city", "San Diego")], 30), false);

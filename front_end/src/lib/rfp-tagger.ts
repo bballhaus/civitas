@@ -159,6 +159,8 @@ async function persistTagging(rfpId: string, raw: unknown, tagging: RfpTagging) 
     .set({
       naicsCodes: codes,
       scopeSummary: tagging.scope_summary,
+      // Both fields feed the embedding, so have the next pass redo it.
+      embedding: null,
     })
     .where(eq(rfpCache.id, rfpId));
 }

@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OnboardingSnapshot } from "./types";
-import { useCommit, type AddWorkAreaInput } from "./commit";
+import { removeWorkAreaKeepingLimit, useCommit, type AddWorkAreaInput } from "./commit";
 import { travelLimit } from "@/lib/geo-matching";
 import {
   EMPLOYEE_BANDS,
@@ -1105,7 +1105,7 @@ export function StepGeography({ snapshot }: StepProps) {
           <EmptyHint>No cities yet — start typing one below.</EmptyHint>
         ) : (
           snapshot.workAreas.map((w) => (
-            <Chip key={w.id} onRemove={() => void commit.removeWorkArea(w.id)}>
+            <Chip key={w.id} onRemove={() => void removeWorkAreaKeepingLimit(commit, snapshot.workAreas, w.id)}>
               <span>{w.name}</span>
             </Chip>
           ))

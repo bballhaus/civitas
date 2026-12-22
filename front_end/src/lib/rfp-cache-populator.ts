@@ -294,6 +294,21 @@ export async function loadAndMirrorOneSource(
 // the per-manifest loop above stays readable.
 const officialNaicsChanged = sql`coalesce(excluded.raw->'official_naics_codes', '[]'::jsonb) <> coalesce(${rfpCache.raw}->'official_naics_codes', '[]'::jsonb)`;
 
+// Tagging adds codes to the ones an agency published. Keep them while the
+// published codes stay the same.
+const nextNaicsCodes = sql`case when ${officialNaicsChanged} or excluded.raw->'official_naics_codes' is null or excluded.raw->'official_naics_codes' = '[]'::jsonb or ${rfpCache.scopeSummary} is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`;
+
+// Whether anything buildRfpEmbeddingText reads is different in the new row.
+// Keep the two in step: a field missing here leaves Specialty scoring old text.
+const embeddingInputsChanged = sql`(
+  ${rfpCache.title} is distinct from excluded.title
+  or ${rfpCache.description} is distinct from excluded.description
+  or ${rfpCache.deliverables} is distinct from excluded.deliverables
+  or ${rfpCache.raw}->'attachment_rollup'->>'summary' is distinct from excluded.raw->'attachment_rollup'->>'summary'
+  or ${rfpCache.naicsCodes} is distinct from (${nextNaicsCodes})
+  or ${officialNaicsChanged}
+)`;
+
 export async function mirrorOneManifest(
   manifest: V2Manifest,
 ): Promise<{ rowsUpserted: number; biddersInserted: number }> {
@@ -319,10 +334,9 @@ export async function mirrorOneManifest(
           deadline: sql`excluded.deadline`,
           estimatedValueUsd: sql`excluded.estimated_value_usd`,
           capabilities: sql`excluded.capabilities`,
-          // Tagging adds codes to the ones an agency published. Keep them while
-          // the published codes stay the same; when those change, clear the
-          // summary so the row gets tagged again.
-          naicsCodes: sql`case when ${officialNaicsChanged} or excluded.raw->'official_naics_codes' is null or excluded.raw->'official_naics_codes' = '[]'::jsonb or ${rfpCache.scopeSummary} is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`,
+          // When the published codes change, clear the summary so the row gets
+          // tagged again.
+          naicsCodes: nextNaicsCodes,
           scopeSummary: sql`case when ${officialNaicsChanged} then null else ${rfpCache.scopeSummary} end`,
           certificationsRequired: sql`excluded.certifications_required`,
           licensesRequired: sql`excluded.licenses_required`,
@@ -344,9 +358,9 @@ export async function mirrorOneManifest(
           winningBidCents: sql`excluded.winning_bid_cents`,
           raw: sql`excluded.raw`,
           refreshedAt: sql`excluded.refreshed_at`,
-          // Embedding is NOT replaced — keep prior value until
-          // refreshRfpEmbeddings() recomputes it. Stops the cache write
-          // from invalidating expensive embedding work.
+          // Clear the embedding only when its text changed, so the next
+          // refreshRfpEmbeddings() redoes that row and no others.
+          embedding: sql`case when ${embeddingInputsChanged} then null else ${rfpCache.embedding} end`,
         },
       });
     rowsUpserted += rows.length;

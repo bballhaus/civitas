@@ -16,6 +16,7 @@
 // identical from the user's perspective until commit time.
 
 import { createContext, useContext } from "react";
+import { travelLimit } from "@/lib/geo-matching";
 import type { OnboardingSnapshot } from "./types";
 
 export interface TopLevelPatch {
@@ -281,6 +282,33 @@ export function isDraftId(id: string): boolean {
 // so a burst of clicks no longer triggers one full GET /api/onboarding/state/
 // + ~1k-row re-render *per click*.
 // ---------------------------------------------------------------------------
+
+/**
+ * Removes a work area without changing the travel limit. The limit is read from
+ * the rows, and older profiles don't store it on all of them, so the remaining
+ * rows get it first.
+ */
+export async function removeWorkAreaKeepingLimit(
+  commit: CommitHandler,
+  workAreas: OnboardingSnapshot["workAreas"],
+  id: string,
+): Promise<void> {
+  const limit = travelLimit(workAreas);
+  const writes: Promise<void>[] = [];
+  for (const w of limit ? workAreas : []) {
+    if (w.id === id || (w.isHard && (w.radiusMiles ?? 0) === limit!.radiusMiles)) continue;
+    writes.push(
+      commit.updateWorkArea({
+        kind: w.kind as AddWorkAreaInput["kind"],
+        name: w.name,
+        isHard: true,
+        radiusMiles: limit!.radiusMiles,
+      }),
+    );
+  }
+  writes.push(commit.removeWorkArea(id));
+  await Promise.all(writes);
+}
 
 type SnapshotSetter = (
   updater: (prev: OnboardingSnapshot) => OnboardingSnapshot,

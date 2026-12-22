@@ -288,6 +288,10 @@ interface ResolvedPlace {
   coord?: Coord;
 }
 
+// Region names with a city's name inside them, so "San Francisco Bay Area"
+// isn't read as the city of San Francisco.
+const REGIONS_NAMING_A_CITY = /\b(?:san francisco bay area|greater los angeles|los angeles metro|sacramento valley)\b/g;
+
 function normalizeText(raw: string): string {
   return raw
     .toLowerCase()
@@ -329,8 +333,9 @@ export function haversineMiles(a: Coord, b: Coord): number {
 
 export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
   const text = withoutStreets(raw);
-  const lower = text.toLowerCase();
-  const norm = normalizeText(text);
+  const full = text.toLowerCase();
+  const lower = full.replace(REGIONS_NAMING_A_CITY, " ");
+  const norm = normalizeText(lower);
 
   // Strip explicit "<name> county" / "county of <name>" segments before scanning
   // city names so "Palo Alto, Santa Clara County, CA" resolves to Palo Alto
@@ -367,7 +372,7 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
 
   // 3. Check metro/region alias
   for (const [alias, canonical] of Object.entries(REGION_ALIASES)) {
-    if (norm === alias || hasWord(lower, alias)) {
+    if (hasWord(full, alias)) {
       return {
         region: canonical,
         isCalifornia: true,
@@ -377,10 +382,10 @@ export function resolveCaliforniaPlace(raw: string): ResolvedPlace {
 
   // 4. Statewide California indicator
   const isCa =
-    lower.includes("california") ||
-    lower === "ca" ||
-    /,\s*ca\b/.test(lower) ||
-    /\bstatewide\b/.test(lower);
+    full.includes("california") ||
+    full === "ca" ||
+    /,\s*ca\b/.test(full) ||
+    /\bstatewide\b/.test(full);
 
   return { isCalifornia: isCa };
 }
@@ -617,15 +622,19 @@ export function travelLimit(
 
 /**
  * Whether an RFP is in one of the vendor's places or within `radiusMiles` of
- * one. Nearby and same-county matches are fine for scoring but not here: a
- * limit of Oakland, 0 miles, must not let Fremont through. They only count when
- * the RFP names no city, so it could still be in range.
+ * one. Nearby matches are fine for scoring but not here: a limit of Oakland,
+ * 0 miles, must not let Fremont through. An RFP that names only the county or
+ * region a listed place is in gets through, since the work could be there.
  */
 export function isWithinTravelLimit(rfpLocation: string, areas: GeoWorkArea[], radiusMiles: number): boolean {
-  const rfpHasCity = Boolean(resolveCaliforniaPlace(rfpLocation).city);
+  const rfp = resolveCaliforniaPlace(rfpLocation);
   return areas.some((area) => {
     const inside = matchWorkAreas(rfpLocation, [{ ...area, radiusMiles: null }]);
-    if (inside.matched && (inside.strength !== "nearby" || !rfpHasCity)) return true;
+    if (inside.matched && inside.strength !== "nearby") return true;
+    const county = resolveCaliforniaPlace(area.name).county;
+    if (county && !rfp.city) {
+      if (rfp.county ? rfp.county.name === county.name : rfp.region && county.regions.includes(rfp.region)) return true;
+    }
     return radiusMiles > 0 && matchWorkAreas(rfpLocation, [{ ...area, radiusMiles }]).matched;
   });
 }

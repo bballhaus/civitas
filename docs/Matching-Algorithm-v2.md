@@ -152,9 +152,8 @@ applies to every row with the widest radius. Off by default.
    "Town of" or "County" agency that can be placed.
 2. If a location was found, it must be in a listed place or within the
    radius of one (`isWithinTravelLimit`). Distance is measured between
-   the centers of the two places. Same-county matches, which are fine
-   for scoring, only count when the RFP names no city: Oakland at 0
-   miles does not let Fremont through. An RFP that says only "Bay Area"
+   the centers of the two places. Oakland at 0 miles does not let
+   Fremont through, but an RFP that names only Alameda County is kept. An RFP that says only "Bay Area"
    is kept if a listed place is in the Bay Area.
 3. If nothing can be placed ("City Hall", a street name, plain
    "California"), the gate does not fail. Unless the text directly
@@ -270,7 +269,8 @@ dimensions) and stores the vectors in pgvector columns. The RFP text is
 built from labeled sections: title, scope summary, description,
 deliverables, NAICS titles and the attachment summary. Embeddings are
 refreshed after each scrape sync, after a critic correction, and when a
-specialty or capability is added. A full rescore of a user also fills in
+specialty or capability is added. The sync clears an RFP's embedding when
+the text behind it changes, so only those rows are embedded again. A full rescore of a user also fills in
 any of theirs that are missing, then scores again.
 
 The Specialty scorer reads them. Without an embedding on either side,

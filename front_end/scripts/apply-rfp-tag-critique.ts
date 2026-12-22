@@ -44,7 +44,7 @@ async function main() {
     const [row] = await db.select({ raw: rfpCache.raw }).from(rfpCache).where(eq(rfpCache.id, c.id));
     if (!row) continue;
     const newCodes = withOfficialNaics(row.raw, [c.suggested_primary, ...c.suggested_secondary]);
-    await db.update(rfpCache).set({ naicsCodes: newCodes }).where(eq(rfpCache.id, c.id));
+    await db.update(rfpCache).set({ naicsCodes: newCodes, embedding: null }).where(eq(rfpCache.id, c.id));
     written += 1;
   }
   console.log(`[apply-tag-critique] wrote ${written} corrections to rfp_cache`);

@@ -43,8 +43,30 @@ test("the RFP's attachment summary survives too", () => {
   assert.doesNotMatch(sent, /embedding/);
 });
 
-test("an SB holder is told they meet a small business set-aside", () => {
-  const text = eligibilityForPrompt(profile, rfp);
-  assert.match(text, /^- MET: Set-aside: Total Small Business Set-Aside/m);
-  assert.match(text, /^- NOT MET: Certification: DVBE/m);
+test("an SB holder meets a state set-aside; a federal one still needs a size check", () => {
+  const state = eligibilityForPrompt(profile, { ...rfp, sourceId: "caleprocure", setAsideLockout: ["Small Business"] });
+  assert.match(state, /^- MET: Set-aside: Small Business$/m);
+  assert.match(state, /^- NOT MET: Certification: DVBE/m);
+
+  const federal = eligibilityForPrompt(profile, { ...rfp, sourceId: "sam_gov_ca" });
+  assert.match(federal, /^- UNCONFIRMED: Set-aside: Total Small Business Set-Aside.*does have small business status.*SAM\.gov/m);
+
+  // The SBA already checked an 8(a) firm's size.
+  const certs = [{ canonicalId: "8a", displayName: "8(a)", expiresOn: null }] as FullProfile["certifications"];
+  assert.match(eligibilityForPrompt({ ...profile, certifications: certs }, { ...rfp, sourceId: "sam_gov_ca" }), /^- MET: Set-aside/m);
+});
+
+test("an expired license isn't presented as current", () => {
+  const now = new Date("2026-12-21T20:00:00Z");
+  const c12 = { ...rfp, licensesRequired: ["C-12"] };
+  const line = (...expiries: (string | null)[]) =>
+    eligibilityForPrompt(
+      { ...profile, licenses: expiries.map((expiresOn) => ({ licenseClass: "C-12", expiresOn })) as FullProfile["licenses"] },
+      c12,
+      now,
+    ).match(/^- .*License: C-12.*$/m)![0];
+  assert.match(line("2026-11-30"), /^- UNCONFIRMED: .*expiry date has passed/);
+  assert.equal(line("2026-12-21"), "- MET: License: C-12"); // still good today
+  assert.equal(line(null), "- MET: License: C-12");
+  assert.equal(line("2026-11-30", "2027-11-30"), "- MET: License: C-12");
 });
