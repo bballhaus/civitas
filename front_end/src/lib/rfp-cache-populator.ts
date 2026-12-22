@@ -310,18 +310,25 @@ const sourceNaicsChanged = sql`(
   )
 )`;
 
-// Keep tagged and corrected codes until the source's own codes change.
-const nextNaicsCodes = sql`case when ${sourceNaicsChanged} or ${rfpCache.scopeSummary} is null or array_length(${rfpCache.naicsCodes}, 1) is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`;
+// What the tagger reads (toInputs in rfp-tagger.ts). If an amendment changes it,
+// the old tags may describe different work.
+const taggerInputsChanged = sql`(
+  ${rfpCache.title} is distinct from excluded.title
+  or ${rfpCache.description} is distinct from excluded.description
+  or ${rfpCache.raw}->'attachment_rollup'->>'summary' is distinct from excluded.raw->'attachment_rollup'->>'summary'
+)`;
+
+// Otherwise keep the tagged and corrected codes.
+const needsRetag = sql`(${sourceNaicsChanged} or ${taggerInputsChanged})`;
+
+const nextNaicsCodes = sql`case when ${needsRetag} or ${rfpCache.scopeSummary} is null or array_length(${rfpCache.naicsCodes}, 1) is null then excluded.naics_codes else ${rfpCache.naicsCodes} end`;
 
 // Whether anything buildRfpEmbeddingText reads is different in the new row.
 // Keep the two in step: a field missing here leaves Specialty scoring old text.
 const embeddingInputsChanged = sql`(
-  ${rfpCache.title} is distinct from excluded.title
-  or ${rfpCache.description} is distinct from excluded.description
+  ${needsRetag}
   or ${rfpCache.deliverables} is distinct from excluded.deliverables
-  or ${rfpCache.raw}->'attachment_rollup'->>'summary' is distinct from excluded.raw->'attachment_rollup'->>'summary'
   or ${rfpCache.naicsCodes} is distinct from (${nextNaicsCodes})
-  or ${sourceNaicsChanged}
 )`;
 
 export async function mirrorOneManifest(
@@ -349,11 +356,11 @@ export async function mirrorOneManifest(
           deadline: sql`excluded.deadline`,
           estimatedValueUsd: sql`excluded.estimated_value_usd`,
           capabilities: sql`excluded.capabilities`,
-          // When the source's codes change, clear the summary and audit date so
-          // the row gets tagged and checked again.
+          // Clearing the summary and audit date gets the row tagged and checked
+          // again.
           naicsCodes: nextNaicsCodes,
-          scopeSummary: sql`case when ${sourceNaicsChanged} then null else ${rfpCache.scopeSummary} end`,
-          naicsCritiquedAt: sql`case when ${sourceNaicsChanged} then null else ${rfpCache.naicsCritiquedAt} end`,
+          scopeSummary: sql`case when ${needsRetag} then null else ${rfpCache.scopeSummary} end`,
+          naicsCritiquedAt: sql`case when ${needsRetag} then null else ${rfpCache.naicsCritiquedAt} end`,
           certificationsRequired: sql`excluded.certifications_required`,
           licensesRequired: sql`excluded.licenses_required`,
           setAsideLockout: sql`excluded.set_aside_lockout`,
