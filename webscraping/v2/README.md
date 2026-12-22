@@ -83,7 +83,7 @@ Lambda (civitas-rfp-scraper)  ──▶  {"mode": "all"}
     │
     ├─▶ Spec-driven    (per-portal chained batches of 8)
     │
-    ├─▶ SAM.gov        (chained batches of 50)
+    ├─▶ SAM.gov        (chained batches of 25)
     │
     └─▶ Bonfire, LA RAMP
                        (one full scrape per site, one site per invocation,
@@ -265,12 +265,13 @@ fit inside the 15-minute budget. Batch sizes used by `mode=all`:
   so 5 leaves ~10 min of headroom.
 - **OpenGov**: 6 events per invocation.
 - **Spec-driven**: 8 events per invocation.
-- **SAM.gov**: 50 events per invocation. As one full scrape, its 223 bids
-  plus enrichment ran past the 15-minute limit and saved nothing
-  (2026-12-21). Batches never close missing bids, so a withdrawn SAM.gov
+- **SAM.gov**: 25 events per invocation. Most notices carry several
+  documents, and enrichment averaged about 18 seconds per bid (2026-12-21):
+  both one full scrape of 223 bids and a batch of 50 ran past the 15-minute
+  limit and saved nothing. Batches never close missing bids, so a withdrawn SAM.gov
   notice stays open until its deadline passes.
 - **Bonfire, LA RAMP**: not batched in `mode=all`. Each runs as one full
-  scrape. Invoked directly as a single site, SAM.gov defaults to 100 per
+  scrape. Invoked directly as a single site, SAM.gov defaults to 25 per
   batch and everything else to 40.
 
 Batches run one at a time per portal (`_handle_single_site` in
