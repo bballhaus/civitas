@@ -3,6 +3,8 @@
 // "Caltrans (Dept. of Transportation)" is "Department of Transportation" on Cal
 // eProcure, and "County of Fresno" is "Fresno County".
 
+import { COMMON_AGENCIES } from "@/lib/onboarding-data";
+
 // Names that differ from what onboarding shows by more than formatting, by
 // agencyCanonical. An RFP has to use the whole name.
 const OTHER_NAMES: Record<string, string[]> = {
@@ -79,12 +81,26 @@ function isPartOf(agency: string, parent: string): boolean {
   return !(p === "city of orange" && a.startsWith("city of orange cove"));
 }
 
+// Everything onboarding lists is a state or local agency.
+const STATE_OR_LOCAL = new Set<string>(COMMON_AGENCIES.map((a) => a.canonical));
+
 export function isSameAgency(
-  rfpAgency: string,
+  rfp: { agency: string; sourceId: string },
   relationship: { agencyCanonical: string; agencyDisplay: string },
 ): boolean {
+  const rfpAgency = rfp.agency;
   const display = relationship.agencyDisplay;
   const code = relationship.agencyCanonical.toLowerCase();
+
+  // SAM.gov jobs read "Dept Of Defense - Navfac Southwest", and either part may
+  // be what the vendor typed in. The federal "Transportation, Department Of"
+  // isn't Caltrans.
+  if (rfp.sourceId.startsWith("sam_gov")) {
+    if (STATE_OR_LOCAL.has(code)) return false;
+    const known = new Set([display, ...namesIn(display)].map(nameKey));
+    known.delete("");
+    return [rfpAgency, ...rfpAgency.split(" - ")].some((n) => known.has(nameKey(n)));
+  }
 
   // "Caltrans District 4", "UC Davis", "University of California, Davis".
   if (isPartOf(rfpAgency, display.replace(/\s*\(system\)$/i, ""))) return true;

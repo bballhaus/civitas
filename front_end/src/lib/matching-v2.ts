@@ -690,8 +690,8 @@ function scoreAgency(profile: FullProfile, rfp: RfpCacheRow): CategoryBreakdown 
   if (profile.agencyRelationships.length === 0) {
     return neutral("Agency", "No agency history on profile.");
   }
-  const rfpAgency = rfp.agency;
-  const matches = profile.agencyRelationships.filter((r) => isSameAgency(rfpAgency, r));
+  const issuer = { agency: rfp.agency, sourceId: rfp.sourceId };
+  const matches = profile.agencyRelationships.filter((r) => isSameAgency(issuer, r));
   // Known, not unknown: the vendor listed their agencies and this isn't one.
   // Leaving it out would also rank it above agencies they've only subbed for.
   if (matches.length === 0) {

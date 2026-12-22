@@ -4,8 +4,8 @@ import { isSameAgency } from "@/lib/agency-match";
 import { COMMON_AGENCIES } from "@/lib/onboarding-data";
 
 /** Onboarding agencies an RFP's agency counts as. */
-const matches = (rfpAgency: string) =>
-  COMMON_AGENCIES.filter((a) => isSameAgency(rfpAgency, { agencyCanonical: a.canonical, agencyDisplay: a.display })).map((a) => a.canonical);
+const matches = (agency: string, sourceId = "caleprocure") =>
+  COMMON_AGENCIES.filter((a) => isSameAgency({ agency, sourceId }, { agencyCanonical: a.canonical, agencyDisplay: a.display })).map((a) => a.canonical);
 
 test("recognizes agencies however the portal writes them", () => {
   const cases: [string, string][] = [
@@ -64,4 +64,19 @@ test("doesn't confuse agencies with similar names", () => {
   assert.deepEqual(matches("County of Fresno"), ["fresno_county"]);
   assert.deepEqual(matches("California State University"), ["csu"]);
   assert.deepEqual(matches("University of California"), ["uc"]);
+});
+
+test("matches either part of a SAM.gov agency, and never a state one", () => {
+  const worked = (agencyDisplay: string, agency: string) =>
+    isSameAgency(
+      { agency, sourceId: "sam_gov_ca" },
+      { agencyCanonical: agencyDisplay.toLowerCase().replace(/[^a-z0-9]+/g, "_"), agencyDisplay },
+    );
+  assert.equal(worked("NAVFAC Southwest", "Dept Of Defense - Navfac Southwest"), true);
+  assert.equal(worked("Department of Defense", "Dept Of Defense - Navfac Southwest"), true);
+  assert.equal(worked("Department of Homeland Security", "Homeland Security, Department Of - Base Alameda"), true);
+  assert.equal(worked("NAVFAC Southwest", "Dept Of Defense - Navfac Northwest"), false);
+  for (const agency of ["Transportation, Department Of", "Justice, Department Of - Bureau Of Prisons"]) {
+    assert.deepEqual(matches(agency, "sam_gov_ca"), [], agency);
+  }
 });
