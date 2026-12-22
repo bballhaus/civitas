@@ -1928,7 +1928,7 @@ class TestDispatchQueue:
         sam = [e for e in queue if e.get("site_id") == "sam_gov_ca"]
         assert len(sam) == 1
         assert sam[0]["batch_offset"] == 0
-        assert sam[0]["batch_size"] == 50
+        assert sam[0]["batch_size"] == 25
         for entry in queue:
             listed = entry.get("sites", []) + entry.get("remaining_sites", [])
             assert "sam_gov_ca" not in listed

@@ -513,7 +513,7 @@ def _handle_single_site(site_id, event, context):
         time.sleep(delay_before_start)
 
     batch_offset = event.get("batch_offset", 0)
-    default_batch_size = 100 if site_id.startswith("sam_gov") else 40
+    default_batch_size = 25 if site_id.startswith("sam_gov") else 40
     batch_size = event.get("batch_size", default_batch_size)
     skip_enrich = event.get("skip_enrich", False)
     # Learned by the first batch that works, then passed down the chain. A
@@ -792,7 +792,7 @@ def _handle_run_all(event, context):
     PLANETBIDS_BATCH_SIZE = 5
     OPENGOV_BATCH_SIZE = 6
     SPEC_DRIVEN_BATCH_SIZE = 8
-    SAM_GOV_BATCH_SIZE = 50
+    SAM_GOV_BATCH_SIZE = 25
 
     queue: list[dict] = []
 
