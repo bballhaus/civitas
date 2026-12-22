@@ -2761,13 +2761,15 @@ class TestSAMGovScraper:
 
         cfg = get_sam_gov_site_configs()["sam_gov_ca"]
         cfg.min_request_interval_ms = 0
+        cfg.config = {**cfg.config, "page_size": 2}
+        rows = [
+            {"noticeId": f"n{i}", "solicitationNumber": f"S-{i}",
+             "title": f"Bid {i}", "active": "Yes"}
+            for i in range(3)
+        ]
         page = {
-            "totalRecords": 3,
-            "opportunitiesData": [
-                {"noticeId": f"n{i}", "solicitationNumber": f"S-{i}",
-                 "title": f"Bid {i}", "active": "Yes"}
-                for i in range(3)
-            ],
+            0: {"totalRecords": 3, "opportunitiesData": rows[:2]},
+            1: {"totalRecords": 3, "opportunitiesData": rows[2:]},
         }
 
         class FakeS3:
@@ -2795,7 +2797,7 @@ class TestSAMGovScraper:
 
         def fake_request(url, params):
             calls.append(params["offset"])
-            return page
+            return page[params["offset"]]
 
         with mock.patch.object(scraper, "_request_json", side_effect=fake_request), \
              mock.patch("webscraping.v2.scrapers.sam_gov.get_s3_client", return_value=s3):
@@ -2814,8 +2816,10 @@ class TestSAMGovScraper:
             SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
                           use_page_cache=True), page, s3)
 
-        assert calls1 == [0] and calls2 == []
-        assert s3.puts == 1
+        # The first batch saves both pages at once; the second asks SAM.gov
+        # for nothing.
+        assert calls1 == [0, 1] and calls2 == []
+        assert s3.puts == 2
         assert not any("k" == part for key in s3.objects for part in key.split("/"))
         assert [e.source_event_id for e in first] == ["n0", "n1"]
         assert [e.source_event_id for e in second] == ["n2"]
@@ -2834,7 +2838,7 @@ class TestSAMGovScraper:
         _, calls = self._run_sam(
             SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
                           use_page_cache=True), page, s3)
-        assert calls == [0]
+        assert calls == [0, 1]
 
     def test_sam_gov_page_cache_off_by_default(self):
         """Full scrapes and direct calls never touch S3 for listing pages."""
@@ -2843,8 +2847,29 @@ class TestSAMGovScraper:
         cfg, page, s3 = self._sam_page_cache_setup()
         _, calls1 = self._run_sam(SAMGovScraper(cfg, api_key="k"), page, s3)
         _, calls2 = self._run_sam(SAMGovScraper(cfg, api_key="k"), page, s3)
-        assert calls1 == [0] and calls2 == [0]
+        assert calls1 == [0, 1] and calls2 == [0, 1]
         assert s3.puts == 0
+
+    def test_sam_gov_snapshot_survives_a_shifting_listing(self):
+        """A notice SAM.gov drops between batches must not push another one
+        across a page boundary and out of every batch."""
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        first, _ = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        # n0 is withdrawn: live page 1 is now empty, and n2 sits on page 0.
+        shifted = {
+            0: {"totalRecords": 2, "opportunitiesData": page[1]["opportunitiesData"]},
+            1: {"totalRecords": 2, "opportunitiesData": []},
+        }
+        second, calls = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), shifted, s3)
+        assert calls == []
+        ids = [e.source_event_id for e in first + second]
+        assert ids == ["n0", "n1", "n2"]
 
     def test_run_site_batch_uses_sam_gov_page_cache(self):
         import inspect

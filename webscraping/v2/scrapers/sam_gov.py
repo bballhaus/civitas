@@ -504,19 +504,45 @@ class SAMGovScraper(BaseScraper):
         except Exception as e:
             logger.warning(f"[{self.source_id}] Could not cache page {key}: {e}")
 
+    async def _request_page(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self.async_throttle()
+        return await asyncio.to_thread(self._request_json, SAM_API_URL, params)
+
+    async def _ensure_snapshot(self, params: dict[str, Any], page_limit: int) -> None:
+        """Make sure S3 holds a recent copy of every listing page.
+
+        All pages are fetched back to back, so the copy is one consistent
+        snapshot: a notice that SAM.gov drops between batches can't shift
+        another one across a page boundary and out of every batch.
+        """
+        first_key = self._page_cache_key({**params, "offset": 0})
+        if await asyncio.to_thread(self._read_cached_page, first_key) is not None:
+            return
+        max_pages = max(1, -(-self._max_events // page_limit))
+        for page_index in range(max_pages):
+            page_params = {**params, "offset": page_index}
+            data = await self._request_page(page_params)
+            rows = data.get("opportunitiesData") or []
+            if not rows:
+                break
+            await asyncio.to_thread(
+                self._write_cached_page, self._page_cache_key(page_params), data
+            )
+            total = int(data.get("totalRecords") or 0)
+            if len(rows) < page_limit or (page_index + 1) * page_limit >= total:
+                break
+        logger.info(f"[{self.source_id}] Saved listing snapshot ({page_index + 1} pages)")
+
     async def _fetch_page(self, params: dict[str, Any]) -> dict[str, Any]:
-        """One listing page, from the shared S3 copy when a recent one exists."""
-        key = self._page_cache_key(params) if self.use_page_cache else None
-        if key:
-            cached = await asyncio.to_thread(self._read_cached_page, key)
+        """One listing page, from the shared S3 snapshot when there is one."""
+        if self.use_page_cache:
+            cached = await asyncio.to_thread(
+                self._read_cached_page, self._page_cache_key(params)
+            )
             if cached is not None:
                 logger.info(f"[{self.source_id}] Using cached page {params['offset']}")
                 return cached
-        await self.async_throttle()
-        data = await asyncio.to_thread(self._request_json, SAM_API_URL, params)
-        if key and data.get("opportunitiesData"):
-            await asyncio.to_thread(self._write_cached_page, key, data)
-        return data
+        return await self._request_page(params)
 
     async def scrape(self) -> AsyncIterator[RawScrapedEvent]:
         api_key = self._get_api_key()
@@ -535,20 +561,23 @@ class SAMGovScraper(BaseScraper):
         yielded = 0
         desc_fetches = 0
 
-        while yielded < target_limit:
-            params: dict[str, Any] = {
-                "api_key": api_key,
-                "postedFrom": posted_from,
-                "postedTo": posted_to,
-                "ptype": _AWARD_PTYPES if self.include_awarded else _DEFAULT_PTYPES,
-                "limit": page_limit,
-                "offset": page_index,
-            }
-            if self._state:
-                params["state"] = self._state
-            if not self.include_awarded:
-                params["rdlfrom"] = posted_to
+        base_params: dict[str, Any] = {
+            "api_key": api_key,
+            "postedFrom": posted_from,
+            "postedTo": posted_to,
+            "ptype": _AWARD_PTYPES if self.include_awarded else _DEFAULT_PTYPES,
+            "limit": page_limit,
+        }
+        if self._state:
+            base_params["state"] = self._state
+        if not self.include_awarded:
+            base_params["rdlfrom"] = posted_to
 
+        if self.use_page_cache:
+            await self._ensure_snapshot(base_params, page_limit)
+
+        while yielded < target_limit:
+            params = {**base_params, "offset": page_index}
             data = await self._fetch_page(params)
             self.total_available = int(data.get("totalRecords") or 0)
             raw_rows = data.get("opportunitiesData") or []
