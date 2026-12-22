@@ -1921,7 +1921,8 @@ class TestDispatchQueue:
             lambda_handler, "_invoke_async", side_effect=lambda c, p: fired.append(p)
         ):
             lambda_handler._handle_run_all(
-                {"mode": "all", "skip_enrich": False}, self._make_context()
+                {"mode": "all", "skip_enrich": False, "include_awarded": True},
+                self._make_context(),
             )
 
         queue = fired[0]["queue"]
@@ -1929,6 +1930,7 @@ class TestDispatchQueue:
         assert len(sam) == 1
         assert sam[0]["batch_offset"] == 0
         assert sam[0]["batch_size"] == 50
+        assert sam[0]["include_awarded"] is True
         for entry in queue:
             listed = entry.get("sites", []) + entry.get("remaining_sites", [])
             assert "sam_gov_ca" not in listed
@@ -3149,7 +3151,7 @@ class TestSingleSiteChain:
 
         queue, offsets, started_early = [event], [], []
 
-        async def fake_batch(site_id, batch_offset, batch_size, skip_enrich):
+        async def fake_batch(site_id, batch_offset, batch_size, skip_enrich, include_awarded=False):
             started_early.extend(queue)
             offsets.append(batch_offset)
             scraped, total = scrape(batch_offset, batch_size)

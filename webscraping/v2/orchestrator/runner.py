@@ -802,6 +802,7 @@ async def run_site_batch(
     batch_offset: int = 0,
     batch_size: int = 40,
     skip_enrich: bool = False,
+    include_awarded: bool = False,
 ) -> dict:
     """
     Run a single batch of scraping for a site. Used by the Lambda handler
@@ -836,7 +837,10 @@ async def run_site_batch(
     elif site_id.startswith("sam_gov"):
         from webscraping.v2.scrapers.sam_gov import SAMGovScraper
         scraper = SAMGovScraper(
-            config, batch_offset=batch_offset, batch_size=batch_size
+            config,
+            batch_offset=batch_offset,
+            batch_size=batch_size,
+            include_awarded=include_awarded,
         )
     elif config.scraper_type == ScraperType.SPEC_DRIVEN:
         from webscraping.v2.scrapers.spec_driven import SpecDrivenScraper
