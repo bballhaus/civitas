@@ -25,6 +25,8 @@ test("recognizes agencies however the portal writes them", () => {
     ["Resources Recycling & Recovery", "calrecycle"],
     ["State Dept Hlth Care Services", "dhcs"],
     ["UCLA", "uc"],
+    ["CA State Lottery Commission", "lottery"],
+    ["Alameda-Contra Costa Transit District (AC Transit)", "ac_transit"],
     ["UC Davis Medical Center", "uc"],
     ["University of California, Davis", "uc"],
     ["San Francisco Airport (Construction)", "sfo"],
@@ -40,6 +42,15 @@ test("doesn't confuse agencies with similar names", () => {
   for (const agency of [
     "Department of Rehabilitation",
     "Public Employment Relations Bd",
+    // Names that contain a listed agency's name or initials.
+    "Scotts Valley Water District",
+    "Coachella Valley Water District",
+    "East Orange County Water District",
+    "City of Orange Cove",
+    "ABC Unified School District",
+    "Los Angeles County Treasurer and Tax Collector",
+    "Smart Growth Agency",
+    "Parks Department (Santa Clara)",
     "Los Angeles Department of Transportation",
     "Homeland Security, Department Of - Base Alameda",
     "State of California",
@@ -47,6 +58,8 @@ test("doesn't confuse agencies with similar names", () => {
   assert.deepEqual(matches("Orange County Transportation Authority, CA"), ["octa"]);
   assert.deepEqual(matches("Metropolitan Transportation Commission (MTC)"), ["mtc"]);
   assert.deepEqual(matches("City of Los Angeles - Transportation"), ["la_city"]);
+  assert.deepEqual(matches("Valley Water"), ["valley_water", "scvwd"]);
+  assert.deepEqual(matches("Santa Clara Valley Water District"), ["valley_water", "scvwd"]);
   assert.deepEqual(matches("City of Fresno"), ["fresno_city"]);
   assert.deepEqual(matches("County of Fresno"), ["fresno_county"]);
   assert.deepEqual(matches("California State University"), ["csu"]);

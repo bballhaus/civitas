@@ -21,6 +21,7 @@ const OTHER_NAMES: Record<string, string[]> = {
   calrecycle: ["Department of Resources Recycling and Recovery"],
   dhcs: ["State Dept Hlth Care Services"],
   uc: ["UCLA"],
+  lottery: ["State Lottery Commission"],
   // Local agencies onboarding lists by nickname.
   metro_la: ["Los Angeles County Metropolitan Transportation Authority"],
   vta: ["Santa Clara Valley Transportation Authority"],
@@ -39,7 +40,7 @@ const OTHER_NAMES: Record<string, string[]> = {
   valley_water: ["Santa Clara Valley Water District"],
   scvwd: ["Valley Water"],
   smud: ["Sacramento Municipal Utility District"],
-  sfo: ["San Francisco Airport", "San Francisco Airport (Construction)", "San Francisco International Airport"],
+  sfo: ["San Francisco Airport", "San Francisco International Airport"],
 };
 
 const FILLER = new Set(["of", "the", "and", "for", "department", "dept", "ca", "calif", "california", "state"]);
@@ -57,27 +58,39 @@ function nameKey(name: string): string {
   return [...new Set(kept)].sort().join(" ");
 }
 
-const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const containsPhrase = (text: string, phrase: string) =>
-  phrase.trim() !== "" && new RegExp(`(^|[^a-z0-9])${escaped(phrase.toLowerCase())}($|[^a-z0-9])`).test(text.toLowerCase());
+// Codes that are also ordinary words or another agency's initials ("ABC Unified
+// School District"), so they only count as the whole name.
+const AMBIGUOUS_CODES = new Set(["abc", "controller", "lottery", "smart", "sos", "treasurer"]);
+
+// What onboarding adds in parentheses to say where or what an agency is, rather
+// than another name for it.
+const HINTS = new Set(["system", "santa clara", "sacramento", "sonoma-marin", "lax"]);
+
+/** "DGS (Dept. of General Services)" is two names for one agency. */
+const namesIn = (text: string) =>
+  text.split(/[()]/).map((n) => n.trim()).filter((n) => n && !HINTS.has(n.toLowerCase()));
+
+/** Whether `agency` is `parent` or an office of it, which starts with its name. */
+function isPartOf(agency: string, parent: string): boolean {
+  const a = agency.toLowerCase().replace(/^the\s+/, "");
+  const p = parent.toLowerCase();
+  if (!p || !a.startsWith(p) || /^[a-z0-9]/.test(a.slice(p.length))) return false;
+  // The one city onboarding lists whose name starts another city's.
+  return !(p === "city of orange" && a.startsWith("city of orange cove"));
+}
 
 export function isSameAgency(
   rfpAgency: string,
   relationship: { agencyCanonical: string; agencyDisplay: string },
 ): boolean {
-  const { agencyCanonical, agencyDisplay } = relationship;
-  // "DGS (Dept. of General Services)" is two names for one agency.
-  const names = [
-    agencyDisplay,
-    ...agencyDisplay.split(/[()]/),
-    ...(OTHER_NAMES[agencyCanonical.toLowerCase()] ?? []),
-  ].map((n) => n.trim()).filter(Boolean);
+  const display = relationship.agencyDisplay;
+  const code = relationship.agencyCanonical.toLowerCase();
 
-  // A district, office or campus: "Caltrans District 4", "University of
-  // California, Davis".
-  const mainName = agencyDisplay.split("(")[0].trim();
-  if (containsPhrase(rfpAgency, mainName) || containsPhrase(rfpAgency, agencyCanonical)) return true;
+  // "Caltrans District 4", "UC Davis", "University of California, Davis".
+  if (isPartOf(rfpAgency, display.replace(/\s*\(system\)$/i, ""))) return true;
+  if (!AMBIGUOUS_CODES.has(code) && isPartOf(rfpAgency, code)) return true;
 
-  const key = nameKey(rfpAgency);
-  return key !== "" && names.some((n) => nameKey(n) === key);
+  const known = new Set([code, ...namesIn(display), ...(OTHER_NAMES[code] ?? [])].map(nameKey));
+  known.delete("");
+  return [rfpAgency, ...namesIn(rfpAgency)].some((n) => known.has(nameKey(n)));
 }
