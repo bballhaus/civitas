@@ -837,6 +837,11 @@ test("an A contractor isn't ruled out of paving by how the licenses are listed",
   assert.equal(blocked(["C-8"], ["A", "C-12", "A or C-12"]), true);
   // Options met elsewhere don't stand in for an alternative the vendor misses.
   assert.equal(blocked(["B", "C-8"], ["A or B", "C-12 or C-8", "A or C-12"]), true);
+  for (const held of ["A", "C-12"]) assert.equal(blocked([held], ["C-12 Earthwork and Paving or Class A"]), false);
+  assert.equal(blocked(["A"], ["Class A or (C-8 and C-12)"]), false);
+  assert.equal(blocked(["C-8", "C-12"], ["Class A or (C-8 and C-12)"]), false);
+  assert.equal(blocked(["C-8"], ["Class A or (C-8 and C-12)"]), true);
+  assert.equal(blocked(["C-8"], ["(Class A or C-8) and C-12"]), true);
   const irrigation = ["(C-27 or C-36) for irrigation and C-27 for landscaping"];
   assert.equal(blocked(["C-36"], irrigation), true);
   assert.equal(blocked(["C-27"], irrigation), false);

@@ -73,6 +73,54 @@ export function rawLicenseRequirements(raw: unknown): string[] {
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
 }
 
+/** Splits on a word, ignoring any inside parentheses. */
+function splitOutsideParens(text: string, word: "and" | "or"): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const m of text.matchAll(/[()]|\b(?:and|or)\b/gi)) {
+    if (m[0] === "(") depth++;
+    else if (m[0] === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && m[0].toLowerCase() === word) {
+      parts.push(text.slice(start, m.index));
+      start = m.index + m[0].length;
+    }
+  }
+  return [...parts, text.slice(start)];
+}
+
+/**
+ * Reads and/or wording as a list of clauses. Every clause must be met, each by
+ * holding any one of its classes.
+ */
+function licenseClauses(text: string): string[][] {
+  // An "and" can belong to a license's name: in "C-12 Earthwork and Paving or
+  // Class A", no class comes between it and the "or", so it joins nothing.
+  const required: string[] = [];
+  for (const part of splitOutsideParens(text, "and")) {
+    const [first, ...rest] = splitOutsideParens(part, "or");
+    if (required.length > 0 && rest.length > 0 && parseLicenseClasses(first).length === 0) {
+      required[required.length - 1] += `and${part}`;
+    } else required.push(part);
+  }
+
+  return required.flatMap((part) => {
+    const options = splitOutsideParens(part, "or");
+    if (options.length > 1) {
+      const branches = options.map(licenseClauses).filter((b) => b.length > 0);
+      // "A or (C-8 and C-12)" is met by "A or C-8" together with "A or C-12".
+      if (branches.some((b) => b.length > 1)) {
+        return branches.reduce((all, b) => all.flatMap((x) => b.map((y) => [...new Set([...x, ...y])])));
+      }
+    } else {
+      const inner = part.match(/\((.*)\)/)?.[1];
+      if (inner && parseLicenseClasses(part.replace(/\(.*\)/, " ")).length === 0) return licenseClauses(inner);
+    }
+    const classes = parseLicenseClasses(part.replace(/[()]/g, " "));
+    return classes.length > 0 ? [classes] : [];
+  });
+}
+
 /**
  * Requirements to store in rfp_cache.licenses_required. Each entry must be
  * met; an entry like "A or C-12" is met by holding either one.
@@ -94,9 +142,8 @@ export function requiredLicenses(event: {
       return;
     }
     // "(C-10 or C-20) and C-36": each side of the "and" must be met.
-    const groups = text
-      .split(/\band\b/i)
-      .map((part) => parseLicenseClasses(part.replace(/[()]/g, " ")).filter((c) => classes.includes(c)))
+    const groups = licenseClauses(text.replace(/\(\s*((?:or|and)\b[^()]*)\)/gi, " $1 "))
+      .map((g) => g.filter((c) => classes.includes(c)))
       .filter((g) => g.length > 0);
     const covered = new Set(groups.flat());
     if (classes.every((c) => covered.has(c))) {

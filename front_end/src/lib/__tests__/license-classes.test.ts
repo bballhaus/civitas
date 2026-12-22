@@ -73,6 +73,23 @@ test("an explicit requirement survives being an option elsewhere", () => {
   assert.deepEqual(requiredLicenses({ licenses_required: ["A or C-12", "Class A and Class C-12"] }), ["A or C-12", "A", "C-12"]);
 });
 
+test("reads and/or wording between licenses, not inside their names", () => {
+  const cases: [string, string[]][] = [
+    ["C-12 Earthwork and Paving or Class A", ["C-12 or A"]],
+    ["Class A or C-12 Earthwork and Paving", ["A or C-12"]],
+    ["Class A or (C-8 and C-12)", ["A or C-8", "A or C-12"]],
+    ["(C-8 and C-12) or Class A", ["C-8 or A", "C-12 or A"]],
+    ["(Class A or C-8) and C-12", ["A or C-8", "C-12"]],
+    ["(Class A or B) and C-36", ["A or B", "C-36"]],
+    ["C-12 Earthwork and Paving and (C-10 or C-20)", ["C-12", "C-10 or C-20"]],
+    ["Class A (or C-12)", ["A or C-12"]],
+    ["Class A and/or C-12", ["A or C-12"]],
+    ["Class A, Class B, or C-12", ["A or B or C-12"]],
+    ["Valid license (Class A or C-12)", ["A or C-12"]],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(requiredLicenses({ licenses_required: [text] }), expected, text);
+});
+
 test("reads a mislabeled paving license, but not an elevator one", () => {
   assert.deepEqual(parseLicenseClasses("C-11 Asphalt Paving Contractor License"), ["C-12"]);
   assert.notDeepEqual(parseLicenseClasses("C-11 Elevator Contractor"), ["C-12"]);
