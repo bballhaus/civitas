@@ -2754,6 +2754,165 @@ class TestSAMGovScraper:
         assert [e.source_event_id for e in events] == ["n1", "n3"]
         assert events[0].due_date == "2027-01-20T17:00:00Z"
 
+    def _sam_page_cache_setup(self):
+        import io, json
+        from datetime import datetime, timezone
+        from webscraping.v2.scrapers.sam_gov import get_sam_gov_site_configs
+
+        cfg = get_sam_gov_site_configs()["sam_gov_ca"]
+        cfg.min_request_interval_ms = 0
+        cfg.config = {**cfg.config, "page_size": 2}
+        rows = [
+            {"noticeId": f"n{i}", "solicitationNumber": f"S-{i}",
+             "title": f"Bid {i}", "active": "Yes"}
+            for i in range(3)
+        ]
+        page = {
+            0: {"totalRecords": 3, "opportunitiesData": rows[:2]},
+            1: {"totalRecords": 3, "opportunitiesData": rows[2:]},
+        }
+
+        class FakeS3:
+            def __init__(self):
+                self.objects = {}
+                self.puts = 0
+
+            def get_object(self, Bucket, Key):
+                if Key not in self.objects:
+                    raise KeyError(Key)
+                body, modified = self.objects[Key]
+                return {"Body": io.BytesIO(body), "LastModified": modified}
+
+            def put_object(self, Bucket, Key, Body, ContentType):
+                self.puts += 1
+                self.objects[Key] = (Body, datetime.now(timezone.utc))
+
+        return cfg, page, FakeS3()
+
+    def _run_sam(self, scraper, page, s3):
+        import asyncio
+        import unittest.mock as mock
+
+        calls = []
+
+        def fake_request(url, params):
+            calls.append(params["offset"])
+            return page[params["offset"]]
+
+        with mock.patch.object(scraper, "_request_json", side_effect=fake_request), \
+             mock.patch("webscraping.v2.scrapers.sam_gov.get_s3_client", return_value=s3):
+            events = asyncio.run(scraper.run())
+        return events, calls
+
+    def test_sam_gov_batches_share_listing_page(self):
+        """Batches of one run fetch each listing page from SAM.gov once."""
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        first, calls1 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        second, calls2 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+
+        # The first batch saves both pages at once; the second asks SAM.gov
+        # for nothing.
+        assert calls1 == [0, 1] and calls2 == []
+        assert s3.puts == 2
+        assert not any("k" == part for key in s3.objects for part in key.split("/"))
+        assert [e.source_event_id for e in first] == ["n0", "n1"]
+        assert [e.source_event_id for e in second] == ["n2"]
+
+    def test_sam_gov_ignores_stale_cached_page(self):
+        from datetime import datetime, timedelta, timezone
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        scraper = SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                                use_page_cache=True)
+        self._run_sam(scraper, page, s3)
+        for key, (body, _) in list(s3.objects.items()):
+            s3.objects[key] = (body, datetime.now(timezone.utc) - timedelta(hours=7))
+
+        _, calls = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        assert calls == [0, 1]
+
+    def test_sam_gov_snapshot_keeps_first_batch_when_later_page_fails(self):
+        """Running out of quota on page 1 must not fail the batch that only
+        needs page 0, and the next batch saves page 1 once it gets it."""
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        calls = []
+
+        def quota_out_on_page_1(url, params):
+            calls.append(params["offset"])
+            if params["offset"] == 1:
+                raise RuntimeError("SAM.gov request failed: 429")
+            return page[params["offset"]]
+
+        scraper = SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                                use_page_cache=True)
+        with mock.patch.object(scraper, "_request_json", side_effect=quota_out_on_page_1), \
+             mock.patch("webscraping.v2.scrapers.sam_gov.get_s3_client", return_value=s3):
+            first = asyncio.run(scraper.run())
+        assert calls == [0, 1]
+        assert [e.source_event_id for e in first] == ["n0", "n1"]
+        assert s3.puts == 1
+
+        second, calls2 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        third, calls3 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        assert calls2 == [1] and calls3 == []
+        assert [e.source_event_id for e in second] == ["n2"]
+        assert [e.source_event_id for e in third] == ["n2"]
+
+    def test_sam_gov_page_cache_off_by_default(self):
+        """Full scrapes and direct calls never touch S3 for listing pages."""
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        _, calls1 = self._run_sam(SAMGovScraper(cfg, api_key="k"), page, s3)
+        _, calls2 = self._run_sam(SAMGovScraper(cfg, api_key="k"), page, s3)
+        assert calls1 == [0, 1] and calls2 == [0, 1]
+        assert s3.puts == 0
+
+    def test_sam_gov_snapshot_survives_a_shifting_listing(self):
+        """A notice SAM.gov drops between batches must not push another one
+        across a page boundary and out of every batch."""
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        first, _ = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        # n0 is withdrawn: live page 1 is now empty, and n2 sits on page 0.
+        shifted = {
+            0: {"totalRecords": 2, "opportunitiesData": page[1]["opportunitiesData"]},
+            1: {"totalRecords": 2, "opportunitiesData": []},
+        }
+        second, calls = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), shifted, s3)
+        assert calls == []
+        ids = [e.source_event_id for e in first + second]
+        assert ids == ["n0", "n1", "n2"]
+
+    def test_run_site_batch_uses_sam_gov_page_cache(self):
+        import inspect
+        from webscraping.v2.orchestrator import runner
+
+        src = inspect.getsource(runner.run_site_batch)
+        assert "use_page_cache=True" in src
+
     def test_sam_gov_missing_key_raises_clear_error(self):
         import asyncio
         import unittest.mock as mock
