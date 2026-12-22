@@ -83,9 +83,10 @@ export function rawLicenseRequirements(raw: unknown): string[] {
 }
 
 type Operator = "and" | "or";
+type Stop = ";" | ".";
 // Every clause must be met, each by holding any one of its classes.
 type Clauses = string[][];
-type Token = Operator | "or equivalent" | "/" | "stop" | "(" | ")" | { cls: string };
+type Token = Operator | "or equivalent" | "/" | "," | ";" | "." | "(" | ")" | { cls: string };
 
 // Trade names whose "and" doesn't join two licenses: "C-12 Earthwork and Paving".
 const TRADE_NAMES = new RegExp(
@@ -117,11 +118,11 @@ const TRADE_NAMES = new RegExp(
 // A slash counts only right before a class: "C-8/C-12", not "Moving/Demolition".
 // A period ends a sentence after a class or a whole word, not after "No." or "Lic.".
 const CONNECTORS =
-  /[()&;]|(?<=\d|\)|\b[AB]|(?!DEPT|CERT|CALIF)[A-Z]{4,})\.(?=\s)|\/(?=\s*(?:CLASS\s+)?(?:C[-\s]?\d{1,2}|B-2|[AB])\b)|\b(?:PLUS|WITH|AS WELL AS|AND|OR(?:\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR))?)\b/g;
+  /[()&,;]|(?<=\d|\)|\b[AB]|(?!DEPT|CERT|CALIF)[A-Z]{4,})\.(?=\s)|\/(?=\s*(?:CLASS\s+)?(?:C[-\s]?\d{1,2}|B-2|[AB])\b)|\b(?:PLUS|WITH|AS WELL AS|AND|OR(?:\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR))?)\b/g;
 
 function connector(text: string): Token {
-  if (text === "(" || text === ")" || text === "/") return text;
-  if (text === ";" || text === ".") return "stop";
+  if (text === "&") return "and";
+  if (/^[()/,;.]$/.test(text)) return text as Token;
   if (text === "OR") return "or";
   return text.startsWith("OR") ? "or equivalent" : "and";
 }
@@ -143,7 +144,7 @@ function licenseClauses(text: string, keep: string[]): Clauses {
     tokens.flatMap(({ at, token }, i): Token[] => {
       if (token !== "or equivalent") return [token];
       const next = tokens[i + 1];
-      return typeof next?.token === "object" && LEADS_INTO_CLASS.test(s.slice(at, next.at)) ? ["or"] : [];
+      return typeof next?.token === "object" && !NEW_REQUIREMENT.test(s.slice(at, next.at)) ? ["or"] : [];
     }),
   );
 }
@@ -154,27 +155,28 @@ function either(x: Clauses, y: Clauses): Clauses {
   return x.flatMap((a) => y.map((b) => [...new Set([...a, ...b])]));
 }
 
-// Words that can sit between "or equivalent" and the class it names.
-const LEADS_INTO_CLASS =
-  /^OR\s+\w+(?:\s+(?:CLASS(?:IFICATION)?|TYPE|AN?|THE|VALID|CURRENT|ACTIVE|CALIFORNIA|STATE|CSLB|CONTRACTORS?|LICENSE|GENERAL))*[\s:]*$/;
+// Anything between "or equivalent" and a class that starts a new requirement.
+const NEW_REQUIREMENT = /[,;.()]|\b(?:REQUIRED|MUST|SHALL|ALSO|IN ADDITION|INCLUDING|HOLD|FOR|TO)\b/;
 
 function combine(tokens: Token[]): Clauses {
-  const operands: { clauses: Clauses; op: Operator | null; stop: boolean }[] = [];
+  const operands: { clauses: Clauses; op: Operator | null; stop: Stop | null }[] = [];
   let op: Operator | null = null;
   let slash = false;
-  let stop = false;
+  let stop: Stop | null = null;
+  let comma = false;
   let mention = "";
   const push = (clauses: Clauses) => {
     if (clauses.length === 0) return;
     const last = operands.at(-1);
     // "Class A (General Engineering)" names one license twice.
-    const repeat = !op && !stop && !slash && mention === JSON.stringify(clauses);
+    const repeat = !op && !stop && !slash && !comma && mention === JSON.stringify(clauses);
     mention = JSON.stringify(clauses);
     // "C-8/C-12" is one either/or, whatever the words around it join.
     if (slash && !op && !stop && last) last.clauses = either(last.clauses, clauses);
     else if (!repeat) operands.push({ clauses, op, stop });
     op = null;
-    slash = stop = false;
+    slash = comma = false;
+    stop = null;
   };
 
   const queue = [...tokens];
@@ -192,20 +194,28 @@ function combine(tokens: Token[]): Clauses {
       // With no license in between, the last one counts: "and/or".
       op = token;
     } else if (token === "/") slash = true;
-    else if (token === "stop") stop = true;
+    else if (token === ",") comma = true;
+    else if (token === "." || (token === ";" && stop !== ".")) stop = token;
     else if (typeof token === "object") push([[token.cls]]);
   }
 
   // "A, B, or C-12": a comma means whatever its sentence goes on to say. A new
-  // sentence or semicolon adds a requirement, unless the list ends in "; or".
+  // sentence adds a requirement, and so does a semicolon unless its list ends
+  // in "; or".
+  const listEnd = (from: number): Operator => {
+    for (const o of operands.slice(from)) {
+      if (o.stop === "." || (!o.stop && o.op === "and")) break;
+      if (o.stop && o.op) return o.op;
+    }
+    return "and";
+  };
   const required: Clauses[][] = [];
   operands.forEach(({ clauses, op, stop }, i) => {
-    const later = operands.slice(i + 1);
     const start = operands.findLastIndex((o, j) => j <= i && (j === 0 || o.stop));
     const end = operands.findIndex((o, j) => j > i && o.stop);
     const sentence = operands.slice(start + 1, end < 0 ? undefined : end);
     const listed = sentence.slice(i - start).find((o) => o.op) ?? sentence.slice(0, i - start).findLast((o) => o.op);
-    const joined = op ?? (stop ? (later.find((o) => o.stop && o.op)?.op ?? "and") : (listed?.op ?? "or"));
+    const joined = op ?? (stop ? (stop === ";" ? listEnd(i + 1) : "and") : (listed?.op ?? "or"));
     if (i === 0 || joined === "and") required.push([clauses]);
     else required.at(-1)!.push(clauses);
   });
