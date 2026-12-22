@@ -11,11 +11,19 @@ const KNOWN = new Set<string>(LICENSE_CLASSES.map((l) => l.value));
 
 /** Every known license class mentioned in the text, in order, deduplicated. */
 export function parseLicenseClasses(text: string): string[] {
-  // Quotes only get in the way: Class "A", Contractor's.
-  const s = text.toUpperCase().replace(/["'“”‘’]/g, "").trim();
+  return [...new Set(findClasses(normalize(text)).map((f) => f.cls))];
+}
+
+// Quotes only get in the way: Class "A", Contractor's.
+function normalize(text: string): string {
+  return text.toUpperCase().replace(/["'“”‘’]/g, "").trim();
+}
+
+/** Each mention of a known class in normalized text, with its position. */
+function findClasses(s: string): { at: number; cls: string }[] {
   // Entries requiredLicenses wrote: "A" or "A or C-12".
   const stored = s.split(" OR ").map((c) => c.trim());
-  if (stored.every((c) => KNOWN.has(c))) return [...new Set(stored)];
+  if (stored.every((c) => KNOWN.has(c))) return [...s.matchAll(/\b(?!OR\b)[A-Z][-\w]*/g)].map((m) => ({ at: m.index, cls: m[0] }));
 
   const found: { at: number; cls: string }[] = [];
 
@@ -54,7 +62,7 @@ export function parseLicenseClasses(text: string): string[] {
       for (const m of s.matchAll(pattern)) found.push({ at: m.index, cls: m[1] });
     }
     for (const m of s.matchAll(/\b([AB]) ?(?:OR|AND|\/|&) ?([AB]) LICENSE\b/g)) {
-      found.push({ at: m.index, cls: m[1] }, { at: m.index + 1, cls: m[2] });
+      found.push({ at: m.index, cls: m[1] }, { at: m.index + m[0].length - "B LICENSE".length, cls: m[2] });
     }
   }
 
@@ -64,7 +72,7 @@ export function parseLicenseClasses(text: string): string[] {
   for (const m of s.matchAll(/\bDIR\b/g)) found.push({ at: m.index, cls: "DIR" });
 
   found.sort((a, b) => a.at - b.at);
-  return [...new Set(found.map((f) => f.cls))].filter((c) => KNOWN.has(c));
+  return found.filter((f) => KNOWN.has(f.cls));
 }
 
 /** The license wording as the RFP states it, from the raw scraped event. */
@@ -73,52 +81,76 @@ export function rawLicenseRequirements(raw: unknown): string[] {
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
 }
 
-/** Splits on a word, ignoring any inside parentheses. */
-function splitOutsideParens(text: string, word: "and" | "or"): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (const m of text.matchAll(/[()]|\b(?:and|or)\b/gi)) {
-    if (m[0] === "(") depth++;
-    else if (m[0] === ")") depth = Math.max(0, depth - 1);
-    else if (depth === 0 && m[0].toLowerCase() === word) {
-      parts.push(text.slice(start, m.index));
-      start = m.index + m[0].length;
-    }
-  }
-  return [...parts, text.slice(start)];
+type Operator = "and" | "or";
+// Every clause must be met, each by holding any one of its classes.
+type Clauses = string[][];
+type Token = Operator | "(" | ")" | { cls: string };
+
+// An "and" or "or" that belongs to a license's name or a stock phrase rather
+// than joining licenses: "C-12 Earthwork and Paving", "Class A or equivalent".
+const CONNECTORS =
+  /[()&]|\b(?:PLUS|AS WELL AS|AND(?!\s+(?:PAVING|GRADING|EXCAVATI|ACOUSTIC|STEAM|FLOOR|PLASTERING|DECORATING|FINISH|HIGHWAY|ROUGH|AIR|SECURITY|ACTIVATING|MOSAIC))|OR(?!\s+(?:EQUIVALENT|EQUAL|HIGHER|BETTER|GREATER|SIMILAR)))\b/g;
+
+function connector(text: string): Token {
+  if (text === "(" || text === ")") return text;
+  return text === "OR" ? "or" : "and";
 }
 
 /**
- * Reads and/or wording as a list of clauses. Every clause must be met, each by
- * holding any one of its classes.
+ * Reads the and/or wording between the classes in a text. Classes are found in
+ * the whole text first, since a bare "B" only reads as one in context.
  */
-function licenseClauses(text: string): string[][] {
-  // An "and" can belong to a license's name: in "C-12 Earthwork and Paving or
-  // Class A", no class comes between it and the "or", so it joins nothing.
-  const required: string[] = [];
-  for (const part of splitOutsideParens(text, "and")) {
-    const [first, ...rest] = splitOutsideParens(part, "or");
-    if (required.length > 0 && rest.length > 0 && parseLicenseClasses(first).length === 0) {
-      required[required.length - 1] += `and${part}`;
-    } else required.push(part);
+function licenseClauses(text: string, keep: string[]): Clauses {
+  const s = normalize(text);
+  const tokens = [
+    ...findClasses(s).filter((f) => keep.includes(f.cls)).map((f) => ({ at: f.at, token: { cls: f.cls } as Token })),
+    ...[...s.matchAll(CONNECTORS)].map((m) => ({ at: m.index, token: connector(m[0]) })),
+  ].sort((a, b) => a.at - b.at);
+  return combine(tokens.map((t) => t.token));
+}
+
+function combine(tokens: Token[]): Clauses {
+  const operands: { clauses: Clauses; op: Operator | null }[] = [];
+  let op: Operator | null = null;
+  const push = (clauses: Clauses) => {
+    const last = operands.at(-1);
+    // "Class A (General Engineering)" names one license twice.
+    const repeat = !op && last && JSON.stringify(last.clauses) === JSON.stringify(clauses);
+    if (clauses.length > 0 && !repeat) {
+      operands.push({ clauses, op });
+      op = null;
+    }
+  };
+
+  const queue = [...tokens];
+  while (queue.length > 0) {
+    const token = queue.shift()!;
+    if (token === "(") {
+      let depth = 1;
+      let end = queue.findIndex((t) => (depth += t === "(" ? 1 : t === ")" ? -1 : 0) === 0);
+      if (end < 0) end = queue.length;
+      const inner = queue.splice(0, end + 1).slice(0, end);
+      // "Class A (or C-12)" continues the list; other parentheses are a group.
+      if (inner[0] === "and" || inner[0] === "or") queue.unshift(...inner);
+      else push(combine(inner));
+    } else if (token === "and" || token === "or") {
+      // With no license in between, the last one counts: "and/or".
+      op = token;
+    } else if (token !== ")") push([[token.cls]]);
   }
 
-  return required.flatMap((part) => {
-    const options = splitOutsideParens(part, "or");
-    if (options.length > 1) {
-      const branches = options.map(licenseClauses).filter((b) => b.length > 0);
-      // "A or (C-8 and C-12)" is met by "A or C-8" together with "A or C-12".
-      if (branches.some((b) => b.length > 1)) {
-        return branches.reduce((all, b) => all.flatMap((x) => b.map((y) => [...new Set([...x, ...y])])));
-      }
-    } else {
-      const inner = part.match(/\((.*)\)/)?.[1];
-      if (inner && parseLicenseClasses(part.replace(/\(.*\)/, " ")).length === 0) return licenseClauses(inner);
-    }
-    const classes = parseLicenseClasses(part.replace(/[()]/g, " "));
-    return classes.length > 0 ? [classes] : [];
+  // "A, B, or C-12": a comma means whatever the list goes on to say.
+  const required: Clauses[][] = [];
+  operands.forEach(({ clauses, op }, i) => {
+    const before = operands.slice(1, i).findLast((o) => o.op)?.op;
+    const joined = op ?? operands.slice(i + 1).find((o) => o.op)?.op ?? before ?? "or";
+    if (i === 0 || joined === "and") required.push([clauses]);
+    else required.at(-1)!.push(clauses);
   });
+  // "A or (C-8 and C-12)" is met by "A or C-8" together with "A or C-12".
+  return required.flatMap((options) =>
+    options.reduce((all, b) => all.flatMap((x) => b.map((y) => [...new Set([...x, ...y])]))),
+  );
 }
 
 /**
@@ -142,16 +174,10 @@ export function requiredLicenses(event: {
       return;
     }
     // "(C-10 or C-20) and C-36": each side of the "and" must be met.
-    const groups = licenseClauses(text.replace(/\(\s*((?:or|and)\b[^()]*)\)/gi, " $1 "))
-      .map((g) => g.filter((c) => classes.includes(c)))
-      .filter((g) => g.length > 0);
-    const covered = new Set(groups.flat());
-    if (classes.every((c) => covered.has(c))) {
-      groups.forEach((g) => {
-        out.add(g.join(" or "));
-        if (g.length === 1) mandatory.add(g[0]);
-      });
-    } else out.add(classes.join(" or "));
+    for (const clause of licenseClauses(text, classes)) {
+      out.add(clause.join(" or "));
+      if (clause.length === 1) mandatory.add(clause[0]);
+    }
   };
   for (const text of event.licenses_required ?? []) add(text, parseLicenseClasses(text));
   // Manifests from before licenses_required existed mixed licenses into
