@@ -817,3 +817,30 @@ test("hard requirements: a missing row appears exactly when prime is blocked", (
     }
   }
 });
+
+test("an A contractor isn't ruled out of paving by how the licenses are listed", () => {
+  const blocked = (held: string[], licensesRequired: string[]) => {
+    const profile = makeProfile({ licenses: held.map(license) });
+    const rfp = makeRfp({ licensesRequired });
+    const gate = matchV2(profile, rfp).gateFailures.some((g) => g.startsWith("Missing license"));
+    const row = hardRequirements(profile, rfp).some((r) => r.label === "License" && r.status === "missing");
+    assert.equal(gate, row, "the eligibility list agrees with the gate");
+    return gate;
+  };
+  assert.equal(blocked(["A"], ["A", "C-12", "A or C-12"]), false);
+  assert.equal(blocked(["C-12"], ["A", "C-12", "A or C-12"]), false);
+  assert.equal(blocked(["A"], ["A", "C-12"]), false);
+  assert.equal(blocked(["C-12"], ["A", "C-12"]), true);
+  assert.equal(blocked(["A"], ["C-12"]), true); // C-12 named on its own
+  assert.equal(blocked(["A"], ["A", "C-10"]), true);
+  assert.equal(blocked(["C-8"], ["A", "C-12", "A or C-12"]), true);
+});
+
+test("a small business meets a requirement that also lists micro businesses", () => {
+  const blocked = (certificationsRequired: string[]) =>
+    matchV2(makeProfile({ certifications: [cert("sb")] }), makeRfp({ certificationsRequired }))
+      .gateFailures.some((g) => g.startsWith("Missing certification"));
+  assert.equal(blocked(["Small Business (SB)", "Micro Business"]), false);
+  assert.equal(blocked(["Micro Business"]), true);
+  assert.equal(blocked(["Small Business (SB)", "Micro Business (MB)", "DVBE"]), true);
+});

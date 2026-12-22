@@ -57,6 +57,19 @@ test("requiredLicenses keeps either/or requirements as one entry", () => {
   assert.deepEqual(requiredLicenses({ licenses_required: ["Class A or C-12"] }), ["A or C-12"]);
 });
 
+test("an alternative replaces the classes it was split into", () => {
+  assert.deepEqual(
+    requiredLicenses({ licenses_required: ["Class A Contractor License", "Class C-12 Contractor License", "Class A or Class C-12 License"] }),
+    ["A or C-12"],
+  );
+  assert.deepEqual(requiredLicenses({ licenses_required: ["A or C-12", "C-10"] }), ["A or C-12", "C-10"]);
+});
+
+test("reads a mislabeled paving license, but not an elevator one", () => {
+  assert.deepEqual(parseLicenseClasses("C-11 Asphalt Paving Contractor License"), ["C-12"]);
+  assert.notDeepEqual(parseLicenseClasses("C-11 Elevator Contractor"), ["C-12"]);
+});
+
 test("requiredLicenses keeps mandatory licenses apart from alternatives", () => {
   assert.deepEqual(requiredLicenses({ licenses_required: ["(C-10 or C-20) and C-36"] }), ["C-10 or C-20", "C-36"]);
 });

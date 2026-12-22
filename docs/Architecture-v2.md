@@ -972,7 +972,7 @@ Replaces [rfp-matching.ts](../front_end/src/lib/rfp-matching.ts) entirely.
 
 > **As built.** The matcher is
 > [matching-v2.ts](../front_end/src/lib/matching-v2.ts)
-> (`MODEL_VERSION = "matching-v2.3"`, `WEIGHTS_VERSION = "hand-tuned-2"`).
+> (`MODEL_VERSION = "matching-v2.4"`, `WEIGHTS_VERSION = "hand-tuned-2"`).
 > It keeps the shape designed here: hard gates that only fire on known
 > data, range scorers, a parallel sub track, a separate win
 > probability, per-category citations and a `data_quality` summary.

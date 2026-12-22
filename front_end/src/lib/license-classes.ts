@@ -20,7 +20,9 @@ export function parseLicenseClasses(text: string): string[] {
   const found: { at: number; cls: string }[] = [];
 
   for (const m of s.matchAll(/\bC[-\s]?0?(\d{1,2})\b/g)) {
-    found.push({ at: m.index, cls: `C-${m[1]}` });
+    // Extraction calls the paving license "C-11 Asphalt Paving". C-11 is elevators.
+    const paving = m[1] === "11" && /\bPAVING\b|\bASPHALT\b/.test(s);
+    found.push({ at: m.index, cls: paving ? "C-12" : `C-${m[1]}` });
   }
 
   for (const m of s.matchAll(/\bB-2\b/g)) found.push({ at: m.index, cls: "B-2" });
@@ -101,5 +103,9 @@ export function requiredLicenses(event: {
   for (const text of event.certifications ?? []) {
     add(text, parseLicenseClasses(text).filter((c) => c !== "DIR"));
   }
-  return out.size > 0 ? [...out] : null;
+  // Extraction often lists "Class A" and "Class C-12" as well as the "Class A or
+  // C-12" they came from. The alternative is what the RFP asks for.
+  const inAlternative = new Set([...out].filter((c) => c.includes(" or ")).flatMap((c) => c.split(" or ")));
+  const required = [...out].filter((c) => !inAlternative.has(c));
+  return required.length > 0 ? required : null;
 }

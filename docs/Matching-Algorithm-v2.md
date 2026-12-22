@@ -361,7 +361,7 @@ is the travel limit, which makes the vendor ineligible with a score of
   "requirementsToCheck": [],
   "softBonus": 0,
   "weightsVersion": "hand-tuned-2",
-  "modelVersion": "matching-v2.3"
+  "modelVersion": "matching-v2.4"
 }
 ```
 
@@ -507,7 +507,7 @@ weak?"
 Every card a user sees and every action they take is logged to
 `match_impressions` and `match_outcomes`, stamped with
 `WEIGHTS_VERSION` (`hand-tuned-2`) and `MODEL_VERSION`
-(`matching-v2.3`). A Bayesian choice model can fit weights to that log
+(`matching-v2.4`). A Bayesian choice model can fit weights to that log
 (`npm run weights:train`). See
 [Matching Fine-Tuning](Matching-Finetuning) for how it works.
 

@@ -113,6 +113,17 @@ export function checkCertification(req: string, held: Set<string>): RequirementS
   return qualifiersFor(ids).some((id) => held.has(id)) ? "met" : "missing";
 }
 
+/**
+ * Status of one of an RFP's required certifications, given the whole list.
+ * "Small Business" next to "Micro Business" says who qualifies: every micro
+ * business is a small business, so asking for both would make "small" pointless.
+ */
+export function checkListedCertification(req: string, all: string[], held: Set<string>): RequirementStatus {
+  const status = checkCertification(req, held);
+  if (status !== "missing" || parseCertifications(req).join() !== "mb") return status;
+  return held.has("sb") && all.some((r) => parseCertifications(r).includes("sb")) ? "met" : status;
+}
+
 /** Whether a vendor qualifies for one set-aside label, including SAM.gov's. */
 export function checkSetAside(label: string, held: Set<string>): RequirementStatus {
   // Only part of the work is reserved, so anyone can bid on the rest.
