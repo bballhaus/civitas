@@ -71,7 +71,7 @@ Operationally, "pursue" is a 3-tier label, in order of strength:
 - **Attribution:** an outcome links to an impression of the track (prime or sub) the user was viewing, preferring list impressions over detail ones, then the latest. Actions from pages that show neither track (the tracker) skip the track preference. Reason edits and undos keep the link of the action they revise, even if the user has switched tracks. Null if there is no impression.
 - **No `expired` sweep.** Derive it: an impression with `rfp_deadline < now()` and no outcome for that user and RFP. `dismissed` has no UI yet.
 - **`visit_id`** groups the cards seen in one visit to the list page under one set of filters and sort. Changing either starts a new one. Cards sharing it were on offer together. Null on detail views and on rows from before the column existed.
-- **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts), currently `hand-tuned-1` and `matching-v2.1`. Bump them when weights or scorer logic change, then run `/api/cron/rebuild-match-state/`. A unit test fails if the weights change alone.
+- **Versions** are the `WEIGHTS_VERSION` and `MODEL_VERSION` constants in [matching-v2.ts](../front_end/src/lib/matching-v2.ts), currently `hand-tuned-2` and `matching-v2.2`. Bump them when weights or scorer logic change. Each user is then rescored the next time they open `/matches`, or run `/api/cron/rebuild-match-state/` to do everyone at once. A unit test fails if the weights change alone.
 - **Hidden sources are never logged.** Impressions for `planetbids_*` RFPs are dropped on the server, the same as everywhere else users read RFPs.
 - **Logging never breaks a request.** Both writers catch their own errors, including the tables not existing yet.
 
@@ -175,12 +175,12 @@ A Bayesian choice model, [match-weight-model.ts](../front_end/src/lib/match-weig
 **Likelihood.** A conditional logit over the cards a user saw together. For each card in a choice set:
 
 ```
-matchScore = Σ(w_k × score_k) / Σ(w_k)  over known categories  +  softBonus
+matchScore = Σ(w_k × score_k) / max(Σ(w_k), half of all weight)  over known categories  +  softBonus
 utility    = scale × matchScore − attention × ln(position)
 P(pick)    = softmax(utility) over the choice set
 ```
 
-`matchScore` is the matcher's own weighted average, so unknown (null) categories drop out the same way and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out, because the model only compares cards within one set. `attention` soaks up position bias (§ 5.2), so it is learned alongside the weights instead of being blamed on them. A bad-match rating uses the same model with the sign of `scale` flipped: the card is the worst of the visit.
+`matchScore` is the matcher's own weighted average, so unknown (null) categories drop out the same way (down to the matcher's `MIN_KNOWN_WEIGHT` floor) and learned weights fit straight into `WEIGHTS`. How picky a user is cancels out, because the model only compares cards within one set. `attention` soaks up position bias (§ 5.2), so it is learned alongside the weights instead of being blamed on them. A bad-match rating uses the same model with the sign of `scale` flipped: the card is the worst of the visit.
 
 **Parameters.** Nine: `ln(weight)` for each of the seven categories (capability, specialty, scope, complexity, agency, location, duration), `ln(scale)`, and `attention`. Working in logs keeps weights positive without clipping.
 
@@ -233,7 +233,7 @@ npm run weights:simulate                        # seed 329, one exploration slot
 npm run weights:simulate -- --seed=1 --every=10
 ```
 
-It simulates 40 populations at 0 to 800 picks each, with and without exploration, and reports the share of total weight on the wrong category, how often learned weights predict new picks better than the current ones, and how often the true weight falls inside the 90% interval. With the default seed on 2026-12-21: 18% of the weight is misplaced before any data, 13% after 200 picks, 11% after 400 and 10% after 800. Learned weights beat the current ones in 45-60% of populations at 25-50 picks, about 75% at 100-200, and 90% at 800. The 90% intervals covered the truth 81-89% of the time, so read them as slightly too narrow. This is one run; other seeds will differ. Below about 100 picks, don't promote learned weights. The features are made up (agency and duration are mostly unknown, as in the first production rows), so this is rough guidance, not a forecast.
+It simulates 40 populations at 0 to 800 picks each, with and without exploration, and reports the share of total weight on the wrong category, how often learned weights predict new picks better than the current ones, and how often the true weight falls inside the 90% interval. With the default seed on 2026-12-21: 18% of the weight is misplaced before any data, 12% after 200 picks, 10% after 400 and 9% after 800. Learned weights beat the current ones in 55-63% of populations at 25-50 picks, 73-78% at 100-200, and 85-88% at 800. The 90% intervals covered the truth 84-88% of the time, so read them as slightly too narrow. This is one run; other seeds will differ. Below about 100 picks, don't promote learned weights. The features are made up (agency and duration are mostly unknown, as in the first production rows), so this is rough guidance, not a forecast.
 
 ### 4.1 Form
 

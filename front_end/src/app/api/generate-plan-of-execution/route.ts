@@ -9,6 +9,7 @@ import { rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { matchV2 } from "@/lib/matching-v2";
 import { saveGeneratedDocument } from "@/lib/generated-docs";
+import { eligibilityForPrompt, profileForPrompt, rfpForPrompt } from "@/lib/prompt-context";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
     }
 
     const rfpContext: Record<string, unknown> | null =
-      providedRfp ?? (rfpRow as unknown as Record<string, unknown> | null);
+      providedRfp ?? (rfpRow ? rfpForPrompt(rfpRow) : null);
 
     if (!rfpContext) {
       return NextResponse.json(
@@ -94,7 +95,9 @@ export async function POST(req: Request) {
 
     const fullProfile = await getFullProfile(auth.userId);
     const profileContext =
-      providedProfile ?? (fullProfile as unknown as Record<string, unknown> | null);
+      providedProfile ?? (fullProfile ? profileForPrompt(fullProfile) : null);
+    const eligibility =
+      fullProfile && rfpRow ? `\n\n${eligibilityForPrompt(fullProfile, rfpRow)}` : "";
 
     const matchSummary =
       fullProfile && rfpRow ? matchV2(fullProfile, rfpRow) : null;
@@ -104,8 +107,8 @@ export async function POST(req: Request) {
 
     const systemPrompt = isRefinement ? REFINE_PROMPT : PROMPT;
     const userInput = isRefinement
-      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No profile"}\n\nCurrent draft plan:\n---\n${currentPlan}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised plan:`
-      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No user profile provided."}${
+      ? `RFP context:\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No profile"}${eligibility}\n\nCurrent draft plan:\n---\n${currentPlan}\n---\n\nUser feedback:\n${trimmedFeedback}\n\nProduce the full revised plan:`
+      : `RFP (full context):\n${JSON.stringify(rfpContext, null, 2).slice(0, 16000)}\n\nCompany Profile:\n${profileContext ? JSON.stringify(profileContext, null, 2).slice(0, 8000) : "No user profile provided."}${eligibility}${
           matchSummary
             ? `\n\nDeterministic Match Breakdown:\n${JSON.stringify(
                 {

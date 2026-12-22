@@ -6,7 +6,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OnboardingSnapshot } from "./types";
-import { useCommit } from "./commit";
+import { useCommit, type AddWorkAreaInput } from "./commit";
+import { travelLimit } from "@/lib/geo-matching";
 import {
   EMPLOYEE_BANDS,
   SPECIALTY_SUGGESTIONS,
@@ -1062,8 +1063,7 @@ export function StepCertifications({ snapshot }: StepProps) {
 
 export function StepGeography({ snapshot }: StepProps) {
   const commit = useCommit();
-  const [isHard, setIsHard] = useState(false);
-  const [radiusMiles, setRadiusMiles] = useState("");
+  const limit = travelLimit(snapshot.workAreas);
 
   // Only cities now — the matcher already substring-matches against
   // rfp.location, so a city name in the user's work areas catches the
@@ -1078,17 +1078,24 @@ export function StepGeography({ snapshot }: StepProps) {
   const add = async (cityName: string) => {
     const name = cityName.trim();
     if (!name) return;
-    const radiusNum = radiusMiles ? Number(radiusMiles) : null;
     await commit.addWorkArea({
       kind: "city",
       name,
-      isHard,
-      radiusMiles: Number.isFinite(radiusNum) ? radiusNum : null,
+      isHard: limit !== null,
+      radiusMiles: limit?.radiusMiles ?? null,
     });
   };
 
-  const remove = async (id: string) => {
-    await commit.removeWorkArea(id);
+  // The limit covers the whole list, so every row gets the same values.
+  const setLimit = (radiusMiles: number | null) => {
+    for (const w of snapshot.workAreas) {
+      void commit.updateWorkArea({
+        kind: w.kind as AddWorkAreaInput["kind"],
+        name: w.name,
+        isHard: radiusMiles !== null,
+        radiusMiles,
+      });
+    }
   };
 
   return (
@@ -1098,16 +1105,8 @@ export function StepGeography({ snapshot }: StepProps) {
           <EmptyHint>No cities yet — start typing one below.</EmptyHint>
         ) : (
           snapshot.workAreas.map((w) => (
-            <Chip
-              key={w.id}
-              variant={w.isHard ? "amber" : "blue"}
-              onRemove={() => remove(w.id)}
-            >
-              {w.isHard && <span aria-label="hard limit">🔒</span>}
+            <Chip key={w.id} onRemove={() => void commit.removeWorkArea(w.id)}>
               <span>{w.name}</span>
-              {w.isHard && w.radiusMiles != null && (
-                <span className="text-xs opacity-60">· {w.radiusMiles}mi</span>
-              )}
             </Chip>
           ))
         )}
@@ -1115,46 +1114,69 @@ export function StepGeography({ snapshot }: StepProps) {
 
       <CityPicker selectedCities={heldCities} onPick={add} />
 
-      <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-3 items-center border-t border-slate-100 pt-4">
-        <label className="flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={isHard}
-            onChange={(e) => setIsHard(e.target.checked)}
-            className="rounded text-[#3C89C6] focus:ring-[#3C89C6]"
-          />
-          <span>
-            <strong className="text-slate-700">Hard limit</strong> — won&apos;t travel outside
-          </span>
-        </label>
-        <div className="flex items-center gap-2">
+      {snapshot.workAreas.length > 0 && (
+        <TravelLimit miles={limit?.radiusMiles ?? null} onChange={setLimit} />
+      )}
+    </div>
+  );
+}
+
+/** One switch and radius for the whole work area list. `miles` null = no limit. */
+function TravelLimit({
+  miles,
+  onChange,
+}: {
+  miles: number | null;
+  onChange: (miles: number | null) => void;
+}) {
+  const [text, setText] = useState(miles ? String(miles) : "");
+  const on = miles !== null;
+
+  return (
+    <div className="space-y-2 border-t border-slate-100 pt-4">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        onClick={() => {
+          setText("");
+          onChange(on ? null : 0);
+        }}
+        className="flex items-center gap-2 rounded-lg text-sm font-semibold text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3C89C6]"
+      >
+        <span className={`w-9 h-5 rounded-full p-0.5 transition-colors ${on ? "bg-[#3C89C6]" : "bg-slate-300"}`}>
+          <span className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${on ? "translate-x-4" : ""}`} />
+        </span>
+        Set a travel limit
+      </button>
+      {on ? (
+        <label className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+          I won&apos;t travel more than
           <input
             type="number"
-            value={radiusMiles}
-            onChange={(e) => setRadiusMiles(e.target.value)}
-            disabled={!isHard}
             min={0}
-            placeholder="e.g. 50"
-            className={`${inputClass} disabled:opacity-40 disabled:cursor-not-allowed`}
-            style={{ maxWidth: "140px" }}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={() => {
+              const n = Math.max(0, Math.round(Number(text) || 0));
+              setText(n ? String(n) : "");
+              if (n !== miles) onChange(n);
+            }}
+            placeholder="0"
+            className="w-20 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3C89C6]"
           />
-          <span className={`text-sm ${isHard ? "text-slate-600" : "text-slate-400"}`}>
-            mile radius (optional)
-          </span>
-        </div>
-      </div>
-      <p className="text-xs text-slate-400 italic">
-        Toggle hard limit and set a mileage radius if you only bid within a
-        commute window. Toggle applies to the <em>next</em> city you add —
-        existing chips remain as they were.
-      </p>
+          miles outside the places listed above. Jobs farther away are ruled out.
+        </label>
+      ) : (
+        <p className="text-sm text-slate-500">Jobs outside these places score lower but still show up.</p>
+      )}
     </div>
   );
 }
 
 // City autocomplete combobox — same UX pattern as NaicsPicker but
 // against the 481-entry CA cities list. Picking a city posts immediately
-// (uses the hard/radius state from the parent) and keeps the dropdown
+// (the parent applies the travel limit) and keeps the dropdown
 // open with the query intact so users can rapid-add several matches from
 // the same search. No cap on results — the dropdown body scrolls so the
 // whole list is reachable.
@@ -1360,7 +1382,7 @@ export function StepScope({ snapshot }: StepProps) {
               const num = maxUsd ? Number(maxUsd) : null;
               if (num !== snapshot.scopeMaxUsd) void save({ scopeMaxUsd: num });
             }}
-            placeholder="Maximum (e.g. 2000000)"
+            placeholder="Maximum (optional)"
             className={inputClass}
           />
         </div>
@@ -1717,7 +1739,7 @@ function buildReviewCategories(snapshot: OnboardingSnapshot): ReviewCategory[] {
     {
       label: "Scope range",
       weight: 5,
-      earned: has(snapshot.scopeMinUsd != null && snapshot.scopeMaxUsd != null, 5),
+      earned: has(snapshot.scopeMinUsd != null, 5),
       detail:
         snapshot.scopeMinUsd || snapshot.scopeMaxUsd
           ? `$${(snapshot.scopeMinUsd ?? 0).toLocaleString()} – $${

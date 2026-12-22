@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { haversineMiles, isWithinHardWorkAreas, matchWorkAreas, matchableLocation, resolveCaliforniaPlace } from "../geo-matching";
+import { haversineMiles, isWithinTravelLimit, matchWorkAreas, matchableLocation, resolveCaliforniaPlace, travelLimit } from "../geo-matching";
 
 describe("geo-matching (California hierarchy + radius)", () => {
   it("matches a city inside a county work area", () => {
@@ -87,18 +87,30 @@ describe("geo-matching (California hierarchy + radius)", () => {
   });
 });
 
-describe("hard work area limits", () => {
-  const oakland = { kind: "city" as const, name: "Oakland", isHard: true, radiusMiles: null };
-  it("keeps other cities out of a hard city limit", () => {
-    assert.equal(isWithinHardWorkAreas("Oakland, CA", [oakland]), true);
-    assert.equal(isWithinHardWorkAreas("Fremont, CA", [oakland]), false);
+describe("travel limit", () => {
+  const place = (kind: string, name: string) => ({ kind, name, isHard: true, radiusMiles: null });
+  const oakland = place("city", "Oakland");
+  it("keeps to the listed cities at 0 miles", () => {
+    assert.equal(isWithinTravelLimit("Oakland, CA", [oakland], 0), true);
+    assert.equal(isWithinTravelLimit("Fremont, CA", [oakland], 0), false);
   });
-  it("allows nearby cities inside an explicit radius", () => {
-    assert.equal(isWithinHardWorkAreas("Fremont, CA", [{ ...oakland, radiusMiles: 40 }]), true);
+  it("allows cities within the radius", () => {
+    assert.equal(isWithinTravelLimit("Fremont, CA", [oakland], 40), true);
   });
-  it("allows any city in a hard county limit", () => {
-    const county = { kind: "county" as const, name: "Alameda County", isHard: true, radiusMiles: null };
-    assert.equal(isWithinHardWorkAreas("Fremont, CA", [county]), true);
+  it("allows anywhere inside a listed county or region, even past the radius from its middle", () => {
+    assert.equal(isWithinTravelLimit("Fremont, CA", [place("county", "Alameda County")], 0), true);
+    assert.equal(isWithinTravelLimit("Fremont, CA", [place("county", "Alameda County")], 1), true);
+    assert.equal(isWithinTravelLimit("Fremont, CA", [place("region", "Bay Area")], 10), true);
+  });
+  it("doesn't rule out an RFP that names only the region a listed place is in", () => {
+    assert.equal(isWithinTravelLimit("Bay Area, California", [oakland], 0), true);
+    assert.equal(isWithinTravelLimit("Bay Area, California", [place("city", "San Diego")], 30), false);
+  });
+  it("reads older city-by-city limits as one limit", () => {
+    const row = (isHard: boolean, radiusMiles: number | null) => ({ isHard, radiusMiles });
+    assert.equal(travelLimit([row(false, null), row(false, 25)]), null);
+    assert.deepEqual(travelLimit([row(false, null), row(true, null)]), { radiusMiles: 0 });
+    assert.deepEqual(travelLimit([row(true, null), row(true, 25), row(true, 40)]), { radiusMiles: 40 });
   });
 });
 

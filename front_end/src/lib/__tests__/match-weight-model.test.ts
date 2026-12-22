@@ -22,10 +22,10 @@ const prior = priorPosterior();
 const near = (a: number, b: number, tolerance: number, message?: string) =>
   assert.ok(Math.abs(a - b) <= tolerance, message ?? `${a} is not within ${tolerance} of ${b}`);
 
-function simulate(truth: number[], n: number, random: () => number, liked = true): Choice[] {
+function simulate(truth: number[], n: number, random: () => number, liked = true, unknown = 0.15): Choice[] {
   return Array.from({ length: n }, () => {
     const alternatives = Array.from({ length: 8 }, (_, i) => ({
-      scores: CATEGORIES.map(() => (random() < 0.15 ? null : random())),
+      scores: CATEGORIES.map(() => (random() < unknown ? null : random())),
       softBonus: 0,
       position: i + 1,
     }));
@@ -48,7 +48,15 @@ test("with no choices the weights stay at the hand-tuned ones", () => {
 
 test("unknown categories drop out of the average", () => {
   const scores = CATEGORIES.map((c) => (c === "capability" ? 1 : c === "scope" ? 0 : null));
-  near(scoreUnder(prior.mean, { scores, softBonus: 0.05 }), 0.4 / 0.55 + 0.05, 1e-9);
+  near(scoreUnder(prior.mean, { scores, softBonus: 0.05 }), 0.35 / 0.5 + 0.05, 1e-9);
+});
+
+test("below the known-weight floor, the rest counts as zero", () => {
+  const scores = CATEGORIES.map((c) => (c === "complexity" ? 1 : null));
+  near(scoreUnder(prior.mean, { scores, softBonus: 0 }), 0.1, 1e-9);
+  // The floor is a share of the total, so scaling every weight changes nothing.
+  const scaled = prior.mean.map((v, i) => (i < CATEGORIES.length ? v + 1 : v));
+  near(scoreUnder(scaled, { scores, softBonus: 0 }), 0.1, 1e-9);
 });
 
 test("the fit is a peak of the posterior", () => {
@@ -63,6 +71,22 @@ test("the fit is a peak of the posterior", () => {
     near((at(h) - at(-h)) / (2 * h), 0, 1e-3, `parameter ${i} is not at a peak`);
     assert.ok(covariance[i][i] < prior.covariance[i][i] + 1e-9);
   });
+});
+
+test("the fit holds up when most categories are unknown", () => {
+  // The known-weight floor puts a corner in the score, so the slope at the peak
+  // needn't be zero. Check that nowhere nearby is meaningfully better instead.
+  const random = seededRandom(1);
+  const choices = simulate(prior.mean, 60, random, true, 0.7);
+  const logPosterior = (p: number[]) =>
+    choices.reduce((s, c) => s + Math.log(choiceProbabilities(p, c)[c.chosen]), 0) -
+    p.reduce((s, v, i) => s + (v - prior.mean[i]) ** 2 / prior.covariance[i][i], 0) / 2;
+  const { mean } = fitWeights(choices);
+  const peak = logPosterior(mean);
+  for (let k = 0; k < 500; k++) {
+    const nearby = mean.map((v) => v + (random() - 0.5) * (k % 2 ? 0.2 : 0.02));
+    assert.ok(logPosterior(nearby) <= peak + 0.01);
+  }
 });
 
 for (const liked of [true, false]) {
@@ -229,6 +253,7 @@ test("exploration draws repeat for a seed and vary between seeds", () => {
   const m = {
     breakdown: [
       { category: "Capability", score: 1 },
+      { category: "Scope", score: 1 },
       { category: "Location", score: 0 },
       { category: "Agency", score: null },
     ],
@@ -238,7 +263,7 @@ test("exploration draws repeat for a seed and vary between seeds", () => {
   assert.equal(draw(7), draw(7));
   assert.notEqual(draw(7), draw(8));
   const mean = Array.from({ length: 2000 }, (_, i) => draw(i)).reduce((a, b) => a + b) / 2000;
-  near(mean, 0.8, 0.03);
+  near(mean, 0.5 / 0.6, 0.04);
 });
 
 test("posterior draws have the right spread", () => {

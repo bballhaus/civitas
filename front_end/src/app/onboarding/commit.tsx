@@ -77,6 +77,8 @@ export interface CommitHandler {
   addCertification(input: AddCertificationInput): Promise<void>;
   removeCertification(id: string): Promise<void>;
   addWorkArea(input: AddWorkAreaInput): Promise<void>;
+  /** Change the travel limit stored on a work area already on the profile. */
+  updateWorkArea(input: AddWorkAreaInput): Promise<void>;
   removeWorkArea(id: string): Promise<void>;
   addAgencyRelationship(input: AddAgencyInput): Promise<void>;
   removeAgencyRelationship(id: string): Promise<void>;
@@ -114,6 +116,25 @@ export function useCommit(): CommitHandler {
 // ---------------------------------------------------------------------------
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
+
+/** The API updates the row if the kind and name already exist, so adds and
+ *  edits share it. Keying on the name also works before a draft id is replaced. */
+function saveWorkArea(input: AddWorkAreaInput): Promise<Response> {
+  return fetch("/api/profile/work-areas/", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+}
+
+function withWorkAreaUpdated(s: OnboardingSnapshot, input: AddWorkAreaInput): OnboardingSnapshot {
+  return {
+    ...s,
+    workAreas: s.workAreas.map((w) =>
+      w.kind === input.kind && w.name === input.name ? { ...w, ...input } : w,
+    ),
+  };
+}
 
 export function makeAutoCommitHandler(refresh: () => Promise<void> | void): CommitHandler {
   const after = async () => {
@@ -202,11 +223,12 @@ export function makeAutoCommitHandler(refresh: () => Promise<void> | void): Comm
       await after();
     },
     async addWorkArea(input) {
-      await fetch("/api/profile/work-areas/", {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify(input),
-      });
+      await saveWorkArea(input);
+      await after();
+    },
+    async updateWorkArea(input) {
+      const res = await saveWorkArea(input);
+      if (!res.ok) throw new Error(`Couldn't update ${input.name} (${res.status})`);
       await after();
     },
     async removeWorkArea(id) {
@@ -280,6 +302,15 @@ export function makeOptimisticCommitHandler(
     pending.add(p);
     p.finally(() => pending.delete(p));
     return p;
+  };
+
+  // Work area writes go out one at a time: flipping a switch twice, or adding
+  // a city and then changing it, must reach the server in that order.
+  let workAreaQueue: Promise<unknown> = Promise.resolve();
+  const queueWorkArea = (send: () => Promise<Response>): Promise<Response> => {
+    const work = workAreaQueue.then(send, send);
+    workAreaQueue = work;
+    return work;
   };
 
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -451,17 +482,19 @@ export function makeOptimisticCommitHandler(
         }
         return { ...s, workAreas: [...s.workAreas, { id: draftId, ...input }] };
       });
-      const work = fetch("/api/profile/work-areas/", {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify(input),
-      });
+      const work = queueWorkArea(() => saveWorkArea(input));
+      track(work);
+      try { await work; } finally { scheduleRefresh(); }
+    },
+    async updateWorkArea(input) {
+      setSnapshot((s) => withWorkAreaUpdated(s, input));
+      const work = queueWorkArea(() => saveWorkArea(input));
       track(work);
       try { await work; } finally { scheduleRefresh(); }
     },
     async removeWorkArea(id) {
       setSnapshot((s) => ({ ...s, workAreas: s.workAreas.filter((x) => x.id !== id) }));
-      const work = fetch(`/api/profile/work-areas/${id}/`, { method: "DELETE" });
+      const work = queueWorkArea(() => fetch(`/api/profile/work-areas/${id}/`, { method: "DELETE" }));
       track(work);
       try { await work; } finally { scheduleRefresh(); }
     },
@@ -581,6 +614,9 @@ export function makeDeferredCommitHandler(setDraft: DraftSetter): CommitHandler 
         workAreas: [...s.workAreas, { id: makeDraftId(), ...input }],
       }));
     },
+    updateWorkArea(input) {
+      return mutate((s) => withWorkAreaUpdated(s, input));
+    },
     removeWorkArea(id) {
       return mutate((s) => ({
         ...s,
@@ -676,13 +712,17 @@ export async function commitDraft(
     }
   }
   for (const w of draft.workAreas) {
+    const input: AddWorkAreaInput = {
+      kind: w.kind as AddWorkAreaInput["kind"],
+      name: w.name,
+      isHard: w.isHard,
+      radiusMiles: w.radiusMiles,
+    };
+    const before = original.workAreas.find((o) => o.id === w.id);
     if (isDraftId(w.id)) {
-      await handler.addWorkArea({
-        kind: w.kind as "city" | "county" | "metro",
-        name: w.name,
-        isHard: w.isHard,
-        radiusMiles: w.radiusMiles,
-      });
+      await handler.addWorkArea(input);
+    } else if (before && (before.isHard !== w.isHard || before.radiusMiles !== w.radiusMiles)) {
+      await handler.updateWorkArea(input);
     }
   }
   for (const a of draft.agencyRelationships) {
@@ -722,7 +762,10 @@ export async function commitDraft(
     if (!inDraft.certifications.has(c.id)) await handler.removeCertification(c.id);
   }
   for (const w of original.workAreas) {
-    if (!inDraft.workAreas.has(w.id)) await handler.removeWorkArea(w.id);
+    // Removed and then re-added: the add above updated this same row, so
+    // deleting it by id would lose the city.
+    const readded = draft.workAreas.some((d) => d.kind === w.kind && d.name === w.name);
+    if (!inDraft.workAreas.has(w.id) && !readded) await handler.removeWorkArea(w.id);
   }
   for (const a of original.agencyRelationships) {
     if (!inDraft.agencyRelationships.has(a.id)) await handler.removeAgencyRelationship(a.id);

@@ -6,11 +6,11 @@
 // and the incumbent state machine output so the UI can render the chips
 // and the explanation copy.
 //
-// Read path: prefer match_state.matchData if present (populated by the
-// background rescore). Fall back to live matchV2() if not yet cached —
-// same function as the writer, so the result is byte-identical.
+// Scored live, so the score always agrees with the eligibility rows, which are
+// computed from the current profile and RFP too. If the cached result the list
+// shows has gone stale, it is replaced after the response.
 
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/db/client";
@@ -18,7 +18,8 @@ import { matchState, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
 import { rawLicenseRequirements } from "@/lib/license-classes";
 import { matchResultKey } from "@/lib/match-learning-log";
-import { hardRequirements, matchV2, type MatchResult } from "@/lib/matching-v2";
+import { hardRequirements, isThinlyScored, matchV2, type MatchResult } from "@/lib/matching-v2";
+import { rescoreUserRfp } from "@/lib/match-rescore";
 import { visibleRfpSourceClause } from "@/lib/rfp-source-visibility";
 
 export async function GET(
@@ -50,17 +51,13 @@ export async function GET(
 
   const rfp = rfpRow[0];
 
-  // Cache hit: return the pre-scored MatchResult directly.
-  let m: MatchResult | null = cachedRow[0]?.matchData
-    ? (cachedRow[0].matchData as MatchResult)
-    : null;
-
-  // Cache miss: score live. Same matchV2 as the rescore writer.
-  if (!m) {
-    if (!profile) {
-      return NextResponse.json({ error: "Profile not found" }, { status: 404 });
-    }
-    m = matchV2(profile, rfp);
+  if (!profile) {
+    return NextResponse.json({ error: "Profile not found" }, { status: 404 });
+  }
+  const m = matchV2(profile, rfp);
+  const cached = cachedRow[0]?.matchData as MatchResult | null | undefined;
+  if (cached && (cached.modelVersion !== m.modelVersion || matchResultKey(cached) !== matchResultKey(m))) {
+    after(() => rescoreUserRfp(profile, rfp));
   }
 
   // The richer fields (contact, eventUrl, attachments, evaluation criteria,
@@ -128,11 +125,16 @@ export async function GET(
       primeEligible: m.primeEligible,
       subEligible: m.subEligible,
       gateFailures: m.gateFailures,
-      hardRequirements: profile ? hardRequirements(profile, rfp) : [],
+      hardRequirements: hardRequirements(profile, rfp),
       incumbent: m.incumbent,
       dataQuality: m.dataQuality,
       breakdown: m.breakdown,
+      advantages: m.advantages ?? [],
       subTrack: m.subTrack,
+      thinlyScored: {
+        prime: isThinlyScored(m.breakdown),
+        sub: isThinlyScored(m.subTrack.breakdown),
+      },
     },
     { headers: { "Cache-Control": "private, max-age=30" } },
   );

@@ -7,14 +7,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hardRequirements, matchV2, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
+import { hardRequirements, isThinlyScored, matchV2, MIN_KNOWN_WEIGHT, WEIGHTS, WEIGHTS_VERSION } from "../matching-v2";
 import { impressionFeatures, isRevision, matchResultKey, outcomeForStatus, parseImpressionBody } from "../match-learning-log";
+import means from "@/data/embedding-means.json";
 import type { FullProfile } from "@/db/queries/profile";
 import type { RfpCacheRow } from "@/db/schema";
 
 // ---------------------------------------------------------------------------
 // Factories — keep tests skinny by mutating from a baseline
 // ---------------------------------------------------------------------------
+
+type Cert = FullProfile["certifications"][number];
+type License = FullProfile["licenses"][number];
+const cert = (canonicalId: string) => ({ canonicalId, displayName: canonicalId, kind: "hard" }) as Cert;
+const license = (licenseClass: string) => ({ licenseClass }) as License;
 
 function makeProfile(overrides: Partial<FullProfile> = {}): FullProfile {
   return {
@@ -128,7 +134,7 @@ test("license held satisfies the gate", () => {
   assert.equal(result.primeEligible, true);
 });
 
-test("hard work area blocks RFP outside the lock", () => {
+test("travel limit blocks an RFP outside it", () => {
   const profile = makeProfile({
     workAreas: [{
       id: "w1", userId: "u1", kind: "city", name: "San Diego",
@@ -138,7 +144,47 @@ test("hard work area blocks RFP outside the lock", () => {
   const rfp = makeRfp({ location: "Sacramento, CA" });
   const result = matchV2(profile, rfp);
   assert.equal(result.primeEligible, false);
-  assert.ok(result.gateFailures.some((f) => f.toLowerCase().includes("work area")));
+  assert.ok(result.gateFailures.some((f) => f.includes("travel limit")));
+});
+
+test("the travel limit covers every listed place, for prime and sub", () => {
+  const vendor = (isHard: boolean, radiusMiles: number | null, ...names: string[]) =>
+    makeProfile({
+      naicsCodes: ["237310"],
+      workAreas: names.map((name) => ({ kind: "city", name, isHard, radiusMiles })) as FullProfile["workAreas"],
+    });
+  const sacramento = makeRfp({ location: "Sacramento, CA" }); // same industry as the vendor
+
+  const outside = matchV2(vendor(true, 30, "San Diego", "Fresno"), sacramento);
+  assert.equal(outside.primeEligible, false);
+  assert.equal(outside.subEligible, false);
+  assert.equal(outside.subTrack.score, 0);
+  assert.equal(outside.tier, "not_eligible");
+  assert.equal(outside.breakdown.find((b) => b.category === "Location")!.score, 0);
+
+  // In a listed city, or close enough to one: fine.
+  assert.equal(matchV2(vendor(true, 0, "San Diego", "Sacramento"), sacramento).primeEligible, true);
+  const davis = makeRfp({ location: "Davis, CA" }); // ~14 miles from Sacramento
+  assert.equal(matchV2(vendor(true, 30, "San Diego", "Sacramento"), davis).primeEligible, true);
+  assert.equal(matchV2(vendor(true, 5, "San Diego", "Sacramento"), davis).primeEligible, false);
+
+  // No limit, and somewhere we can't place: not ruled out.
+  assert.equal(matchV2(vendor(false, null, "San Diego"), sacramento).subEligible, true);
+  const unclear = makeRfp({ location: "Jefferson Street", agency: "Department of General Services" });
+  assert.equal(matchV2(vendor(true, 30, "San Diego"), unclear).subEligible, true);
+});
+
+test("no prior work with an agency counts against it, but less history never beats more", () => {
+  const rel = (role: string, strength: number) =>
+    [{ agencyCanonical: "caltrans", agencyDisplay: "Caltrans", role, strength }] as FullProfile["agencyRelationships"];
+  const elsewhere = [{ agencyCanonical: "lausd", agencyDisplay: "LAUSD", role: "prime", strength: 5 }] as FullProfile["agencyRelationships"];
+  const agency = (agencyRelationships: FullProfile["agencyRelationships"]) =>
+    matchV2(makeProfile({ agencyRelationships }), makeRfp()).breakdown.find((b) => b.category === "Agency")!;
+  assert.equal(agency(elsewhere).score, 0);
+  assert.equal(agency(elsewhere).status, "missing");
+  assert.ok(agency(rel("sub", 1)).score! > 0);
+  // Nothing listed is unknown, not a negative.
+  assert.equal(agency([]).score, null);
 });
 
 test("past gov experience gate fires only when required", () => {
@@ -160,6 +206,14 @@ test("scope band — RFP far below minimum scores weak", () => {
   const result = matchV2(makeProfile(), makeRfp({ estimatedValueUsd: 5_000 }));
   const scope = result.breakdown.find((b) => b.category === "Scope")!;
   assert.equal(scope.status, "weak");
+});
+
+test("scope band — no maximum means no job is too big", () => {
+  const noMax = makeProfile({ scopeMaxUsd: null });
+  const scope = (value: number) =>
+    matchV2(noMax, makeRfp({ estimatedValueUsd: value })).breakdown.find((b) => b.category === "Scope")!.score;
+  assert.equal(scope(1_000_000), 1);
+  assert.equal(scope(900_000_000), 1);
 });
 
 test("scope is neutral when RFP value is unknown", () => {
@@ -294,37 +348,84 @@ test("Capability matches via matrix substitute (not just exact code)", () => {
   );
 });
 
-test("Specialty fires strong on direct NAICS overlap", () => {
-  // User picked 237310 during onboarding; the RFP is tagged 237310.
-  // This is the "you specifically chose this code" preference boost.
-  const profile = makeProfile({ naicsCodes: ["237310"] });
-  const rfp = makeRfp({ naicsCodes: ["237310"] });
-  const result = matchV2(profile, rfp);
-  const spec = result.breakdown.find((b) => b.category === "Specialty")!;
-  assert.equal(spec.status, "strong");
-  assert.equal(spec.score, 1.0);
-  assert.equal(spec.profileClaim, "237310");
+// Vectors around the real averages: `amount` of a shared direction sets how
+// close two of them are once centered.
+function vector(side: "vendorTerm" | "rfp", axis: number, amount = 1): number[] {
+  return means[side].map((m, i) => m + (i === axis ? amount : 0) + (i === 1000 ? 1 - amount : 0));
+}
+const named = (value: string, embedding: number[] | null) => ({ value, embedding }) as FullProfile["specialties"][number];
+const specialtyRow = (profile: FullProfile, rfp: RfpCacheRow) =>
+  matchV2(profile, rfp).breakdown.find((b) => b.category === "Specialty")!;
+
+test("Specialty scores the work, not the NAICS code", () => {
+  const levees = makeProfile({
+    naicsCodes: ["237990"],
+    specialties: [named("Levee repair", vector("vendorTerm", 1))],
+  });
+  // Same code, different work.
+  const levee = makeRfp({ naicsCodes: ["237990"], embedding: vector("rfp", 1) });
+  const marina = makeRfp({ naicsCodes: ["237990"], embedding: vector("rfp", 2) });
+  assert.equal(specialtyRow(levees, levee).status, "strong");
+  assert.equal(specialtyRow(levees, levee).profileClaim, "Levee repair");
+  assert.equal(specialtyRow(levees, marina).status, "missing");
+  assert.ok(matchV2(levees, levee).score > matchV2(levees, marina).score);
 });
 
-test("Specialty is neutral when profile NAICS don't overlap the RFP's", () => {
-  // 541511 vs 541512 substitute via the matrix (Capability would partial),
-  // but Specialty requires an exact pick overlap — codes differ → neutral,
-  // so the row is dropped from the weighted average (no penalty).
-  const profile = makeProfile({ naicsCodes: ["541511"] });
-  const rfp = makeRfp({ naicsCodes: ["541512"] });
-  const result = matchV2(profile, rfp);
-  const spec = result.breakdown.find((b) => b.category === "Specialty")!;
-  assert.equal(spec.status, "neutral");
-  assert.equal(spec.score, null);
+test("Specialty uses the closest term, so naming more work never hurts", () => {
+  const rfp = makeRfp({ embedding: vector("rfp", 1) });
+  const one = makeProfile({ specialties: [named("Levee repair", vector("vendorTerm", 1))] });
+  const more = { ...one, capabilities: [named("Catering", vector("vendorTerm", 2))] as FullProfile["capabilities"] };
+  assert.equal(specialtyRow(more, rfp).score, specialtyRow(one, rfp).score);
 });
 
-test("Specialty is neutral when profile has no NAICS", () => {
-  const profile = makeProfile({ naicsCodes: null });
-  const rfp = makeRfp({ naicsCodes: ["237310"] });
-  const result = matchV2(profile, rfp);
-  const spec = result.breakdown.find((b) => b.category === "Specialty")!;
-  assert.equal(spec.status, "neutral");
-  assert.equal(spec.score, null);
+test("Specialty is unknown without terms or embeddings", () => {
+  const withTerm = makeProfile({ specialties: [named("Levee repair", vector("vendorTerm", 1))] });
+  assert.equal(specialtyRow(makeProfile(), makeRfp({ embedding: vector("rfp", 1) })).score, null);
+  assert.equal(specialtyRow(withTerm, makeRfp({ embedding: null })).score, null);
+  const notEmbedded = makeProfile({ specialties: [named("Levee repair", null)] });
+  assert.equal(specialtyRow(notEmbedded, makeRfp({ embedding: vector("rfp", 1) })).score, null);
+});
+
+test("similar wording alone doesn't make a vendor sub-eligible", () => {
+  const profile = makeProfile({ specialties: [named("Levee repair", vector("vendorTerm", 1))] });
+  const m = matchV2(profile, makeRfp({ licensesRequired: ["A"], embedding: vector("rfp", 1) }));
+  assert.equal(m.subEligible, false);
+});
+
+test("being open to any complexity or duration isn't scored", () => {
+  const rfp = makeRfp({ description: "Term of 4 months." });
+  const row = (profile: FullProfile, category: string) =>
+    matchV2(profile, rfp).breakdown.find((b) => b.category === category)!;
+  for (const complexityPref of ["any", "any_with_subs"]) {
+    assert.equal(row(makeProfile({ complexityPref }), "Complexity").score, null);
+  }
+  for (const durationPref of ["any", "retention_ok"]) {
+    assert.equal(row(makeProfile({ durationPref }), "Duration").score, null);
+  }
+  assert.equal(row(makeProfile({ complexityPref: "simple_only" }), "Complexity").score, 0.1);
+  assert.equal(row(makeProfile({ durationPref: "short" }), "Duration").score, 1);
+});
+
+test("credentials that thin out the competition add to the score", () => {
+  const bonus = (held: Partial<FullProfile>, asks: Partial<RfpCacheRow>) =>
+    matchV2(makeProfile(held), makeRfp(asks)).softBonus!;
+  const sb = { certifications: [cert("sb")] };
+  assert.equal(bonus(sb, { setAsideLockout: ["Total Small Business Set-Aside (FAR 19.5)"] }), 0.05);
+  assert.equal(bonus(sb, { setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] }), 0.05);
+  assert.equal(bonus({}, { setAsideLockout: ["Partial Small Business Set-Aside (FAR 19.5)"] }), 0);
+  assert.equal(bonus(sb, { setAsideLockout: ["DVBE"] }), 0);
+  assert.equal(bonus(sb, { setAsideLockout: ["Coastal vendors"] }), 0);
+  assert.equal(bonus(sb, {}), 0);
+
+  const licenses = [license("A"), license("C-12")];
+  assert.equal(bonus({ licenses }, { licensesRequired: ["C-12"] }), 0.03);
+  assert.equal(bonus({ licenses }, { licensesRequired: ["A"] }), 0);
+  assert.equal(bonus({ licenses }, { licensesRequired: ["A or C-12"] }), 0);
+  assert.equal(bonus({}, { licensesRequired: ["C-12"] }), 0);
+
+  const m = matchV2(makeProfile(sb), makeRfp({ setAsideLockout: ["Small Business"] }));
+  assert.equal(m.score, matchV2(makeProfile(sb), makeRfp()).score + 5);
+  assert.equal(m.advantages!.length, 1);
 });
 
 test("Capability citation includes RFP phrase and matched profile NAICS", () => {
@@ -348,12 +449,12 @@ test("weights version is bumped whenever the weights change", () => {
   assert.deepEqual(
     { version: WEIGHTS_VERSION, weights: WEIGHTS },
     {
-      version: "hand-tuned-1",
+      version: "hand-tuned-2",
       weights: {
-        capability: 0.4,
-        specialty: 0.1,
+        capability: 0.35,
+        specialty: 0.2,
         scope: 0.15,
-        complexity: 0.1,
+        complexity: 0.05,
         agency: 0.1,
         location: 0.1,
         duration: 0.05,
@@ -383,7 +484,52 @@ test("impression features and weights reproduce the displayed score", () => {
     total += WEIGHTS[category];
   }
   assert.ok(total > 0);
-  assert.equal(Math.round(Math.min(1, sum / total + f.softBonus) * 100), f.scoreTotal);
+  assert.equal(Math.round(Math.min(1, sum / Math.max(total, MIN_KNOWN_WEIGHT) + f.softBonus) * 100), f.scoreTotal);
+});
+
+// ---------------------------------------------------------------------------
+// Capability cap and thin data
+// ---------------------------------------------------------------------------
+
+test("working in the RFP's primary industry scores Capability 100", () => {
+  const capability = (rfpCodes: string[]) =>
+    matchV2(makeProfile({ naicsCodes: ["237990"] }), makeRfp({ naicsCodes: rfpCodes })).breakdown.find(
+      (b) => b.category === "Capability",
+    )!;
+  // Alone, and with a secondary trade the vendor doesn't cover.
+  for (const codes of [["237990"], ["237990", "541511"]]) {
+    assert.equal(capability(codes).score, 1, codes.join());
+    assert.equal(capability(codes).status, "strong", codes.join());
+  }
+});
+
+test("one known category can't carry a match", () => {
+  const nothingKnown = { naicsCodes: null, estimatedValueUsd: null, description: null, location: null };
+  const complexityOnly = matchV2(
+    makeProfile({ complexityPref: "simple_only" }),
+    makeRfp({ ...nothingKnown, deliverables: ["Report"] }),
+  );
+  assert.deepEqual(complexityOnly.breakdown.filter((b) => b.score !== null).map((b) => b.category), ["Complexity"]);
+  assert.equal(complexityOnly.score, 10);
+  assert.equal(complexityOnly.tier, "minimal");
+  assert.equal(isThinlyScored(complexityOnly.breakdown), true);
+
+  // A blocked prime bid falls back to the sub score, which has the same floor.
+  const blocked = matchV2(
+    makeProfile({ workAreas: [{ kind: "city", name: "San Jose", isHard: false }] as FullProfile["workAreas"] }),
+    makeRfp({ ...nothingKnown, location: "San Jose, CA", licensesRequired: ["A"] }),
+  );
+  assert.equal(blocked.score, 0);
+  assert.equal(blocked.subTrack.score, 50);
+});
+
+test("knowing the industry and the work match is enough for a full score", () => {
+  const m = matchV2(
+    makeProfile({ naicsCodes: ["237990"], specialties: [named("Levee repair", vector("vendorTerm", 1))] }),
+    makeRfp({ naicsCodes: ["237990"], embedding: vector("rfp", 1), estimatedValueUsd: null, description: null, location: null }),
+  );
+  assert.equal(m.score, 100);
+  assert.equal(isThinlyScored(m.breakdown), false);
 });
 
 test("impression features keep unknown categories null", () => {
@@ -441,11 +587,6 @@ test("outcomeForStatus maps pipeline statuses to labels", () => {
 // ---------------------------------------------------------------------------
 // Certification gate against PDF-extracted wording
 // ---------------------------------------------------------------------------
-
-type Cert = FullProfile["certifications"][number];
-type License = FullProfile["licenses"][number];
-const cert = (canonicalId: string) => ({ canonicalId, displayName: canonicalId, kind: "hard" }) as Cert;
-const license = (licenseClass: string) => ({ licenseClass }) as License;
 
 test("a DIR license satisfies a DIR registration requirement", () => {
   for (const wording of ["DIR Registration", "DIR Public Works Contractor Registration"]) {
@@ -550,7 +691,7 @@ test("license wording kept only in raw still gates and flags", () => {
 // Locations we can't place
 // ---------------------------------------------------------------------------
 
-test("an unplaceable location isn't scored and doesn't block a hard work area", () => {
+test("an unplaceable location isn't scored and isn't ruled out by a travel limit", () => {
   const area = { kind: "city", name: "San Jose", isHard: true, radiusMiles: null };
   const profile = makeProfile({ workAreas: [area] as FullProfile["workAreas"] });
   const at = (location: string, agency: string) => {
@@ -659,13 +800,4 @@ test("hard requirements: a missing row appears exactly when prime is blocked", (
       assert.equal(!rows.some((r) => r.status === "missing"), primeEligible, JSON.stringify({ rows, gateFailures }));
     }
   }
-});
-
-test("hard requirements: a preferred area doesn't satisfy a hard travel limit", () => {
-  const area = (name: string, isHard: boolean) => ({ kind: "city", name, isHard, radiusMiles: null });
-  const profile = makeProfile({
-    workAreas: [area("San Jose", true), area("Smallville", false)] as FullProfile["workAreas"],
-  });
-  const rfp = makeRfp({ location: "Smallville", agency: "Department of General Services" });
-  assert.equal(hardRequirements(profile, rfp).find((r) => r.label === "Work location")?.status, "unrecognized");
 });

@@ -106,7 +106,7 @@ const TIER_STYLES: Record<MatchListItem["tier"], { dot: string; chip: string; la
   moderate: { dot: "bg-amber-500", chip: "bg-amber-50 text-amber-700 border-amber-200", label: "Moderate" },
   low: { dot: "bg-slate-400", chip: "bg-slate-50 text-slate-600 border-slate-200", label: "Low" },
   minimal: { dot: "bg-slate-300", chip: "bg-slate-50 text-slate-500 border-slate-200", label: "Minimal" },
-  not_eligible: { dot: "bg-red-400", chip: "bg-red-50 text-red-700 border-red-200", label: "Not eligible as prime" },
+  not_eligible: { dot: "bg-red-400", chip: "bg-red-50 text-red-700 border-red-200", label: "Not eligible" },
 };
 
 const COVERAGE_LABEL: Record<MatchListItem["dataQuality"]["coverage"], { label: string; tone: string }> = {
@@ -632,7 +632,7 @@ function MatchCard({
           <div className="mb-3 space-y-1 text-[11px] bg-slate-50/80 border border-slate-200/70 rounded-lg px-2.5 py-2">
             {m.gateFailures && m.gateFailures.length > 0 ? (
               <p className="text-red-700 line-clamp-1">
-                <span className="font-semibold">Prime blocker:</span> {m.gateFailures[0]}
+                <span className="font-semibold">{m.subEligible ? "Prime blocker" : "Blocker"}:</span> {m.gateFailures[0]}
               </p>
             ) : m.topGap ? (
               <p className="text-amber-700 line-clamp-1">
@@ -767,7 +767,7 @@ function ScoreBadges({
     return (
       <div className="text-right shrink-0">
         <div className="text-xs font-bold text-red-700">Not eligible</div>
-        <div className="text-[10px] text-slate-400 uppercase tracking-wider mt-0.5">as prime</div>
+        <div className="text-[10px] text-slate-400 uppercase tracking-wider mt-0.5">prime or sub</div>
       </div>
     );
   }

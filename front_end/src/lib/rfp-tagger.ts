@@ -189,6 +189,7 @@ function toInputs(rows: RfpCandidateRow[]): RfpInput[] {
 export interface TagRunResult {
   rowsConsidered: number;
   tagged: number;
+  taggedIds: string[];
   lowConfidence: number;
   elapsedMs: number;
 }
@@ -205,7 +206,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   const startedAt = Date.now();
   if (rows.length === 0) {
     if (log) console.log("[tag] 0 RFPs to process");
-    return { rowsConsidered: 0, tagged: 0, lowConfidence: 0, elapsedMs: 0 };
+    return { rowsConsidered: 0, tagged: 0, taggedIds: [], lowConfidence: 0, elapsedMs: 0 };
   }
 
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -227,6 +228,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   let done = 0;
   let tagged = 0;
+  const taggedIds: string[] = [];
   let confLow = 0;
   const queue = batches.slice();
   async function worker() {
@@ -239,6 +241,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
         if (!t) continue;
         await persistTagging(batch[i].id, rawById.get(batch[i].id), t);
         tagged += 1;
+        taggedIds.push(batch[i].id);
         if (t.confidence === "low") confLow += 1;
       }
       done += 1;
@@ -256,6 +259,7 @@ async function runTagger(rows: RfpCandidateRow[], options: RunOptions = {}): Pro
   return {
     rowsConsidered: rows.length,
     tagged,
+    taggedIds,
     lowConfidence: confLow,
     elapsedMs: Date.now() - startedAt,
   };

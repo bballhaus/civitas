@@ -28,7 +28,7 @@ import {
 import { trackEvent } from "@/lib/event-tracker";
 import { logDetailImpression, pendingImpressions } from "@/lib/impression-tracker";
 import type { CompanyProfile } from "@/lib/rfp-matching";
-import type { HardRequirement } from "@/lib/matching-v2";
+import type { Advantage, HardRequirement } from "@/lib/matching-v2";
 
 // Save state is server-persisted via match_state. Toggling Save on this
 // page is the entry point into the Bidding Process Tracker — the new row's
@@ -117,11 +117,13 @@ interface DetailResponse {
     coverage: "full" | "requirements_only" | "market_intel_only" | "thin";
   };
   breakdown: CategoryBreakdown[];
+  advantages: Advantage[];
   subTrack: {
     eligible: boolean;
     score: number;
     breakdown: CategoryBreakdown[];
   };
+  thinlyScored: { prime: boolean; sub: boolean };
 }
 
 const STATUS_STYLES: Record<CategoryStatus, { dot: string; chip: string; label: string }> = {
@@ -1067,6 +1069,20 @@ export default function RfpDetailPage() {
         </div>
 
         {/* Breakdown */}
+        {data.thinlyScored[tab] && (tab === "sub" || data.primeEligible) && (
+          <p className="mb-3 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            We could only compare a few of these categories, so the score is held down until more is known.
+          </p>
+        )}
+        {tab === "prime" && data.primeEligible && data.advantages.length > 0 && (
+          <ul className="mb-3 space-y-1 text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+            {data.advantages.map((a) => (
+              <li key={a.label}>
+                <span className="font-semibold">+{Math.round(a.bonus * 100)}</span> {a.label}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="space-y-3">
           {breakdown.map((b) => (
             <CategoryRow key={`${tab}-${b.category}`} b={b} />
@@ -1238,7 +1254,7 @@ const REQUIREMENT_NOTES: Record<"missing" | "unrecognized", Record<string, strin
     License: "This isn't on your profile. If you hold it, add it there.",
     Certification: "This isn't on your profile. If you hold it, add it there.",
     "Set-aside": "Only businesses with this status can bid as prime. If you qualify, add it to your profile.",
-    "Work location": "This is outside the area you said you'll travel to.",
+    "Work location": "This is outside your travel limit, so it's ruled out for prime and sub work.",
     Experience: "Your profile doesn't show any past government work.",
     Industry: "None of the industry codes on your profile are close to this one.",
   },
@@ -1408,7 +1424,7 @@ function CategoryRow({ b }: { b: CategoryBreakdown }) {
               {style.label}
             </span>
             <span className="text-xs text-slate-400">
-              weight {(b.weight * 100).toFixed(0)}%
+              {pct === null ? "not counted" : `weight ${(b.weight * 100).toFixed(0)}%`}
             </span>
             {pct !== null && (
               <span className="text-xs text-slate-500 font-mono">

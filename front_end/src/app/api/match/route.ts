@@ -17,7 +17,7 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/db/client";
 import { matchState, profiles, rfpCache } from "@/db/schema";
 import { getFullProfile } from "@/db/queries/profile";
-import { matchV2, type MatchResult } from "@/lib/matching-v2";
+import { MODEL_VERSION, WEIGHTS_VERSION, matchV2, type MatchResult } from "@/lib/matching-v2";
 import { config } from "@/lib/config";
 import { matchResultKey } from "@/lib/match-learning-log";
 import { explorationScorer } from "@/lib/match-weight-posterior";
@@ -91,6 +91,24 @@ export async function GET(request: Request) {
     shapeRow(r, r.matchData as MatchResult, explore),
   );
 
+  // Scores cached by an older matcher: show them, rescore in the background, and
+  // let the page's "Updating your matches…" polling pick up the new ones.
+  let pendingSince = profileRow.matchScoresPendingSince;
+  const outdated = cachedRows.some((r) => {
+    const m = r.matchData as MatchResult;
+    return m.modelVersion !== MODEL_VERSION || m.weightsVersion !== WEIGHTS_VERSION;
+  });
+  if (outdated && !pendingSince) {
+    pendingSince = now;
+    await db
+      .update(profiles)
+      .set({ matchScoresPendingSince: now })
+      .where(eq(profiles.userId, auth.userId));
+    after(async () => {
+      await rescoreUserMatches(auth.userId);
+    });
+  }
+
   // Fallback for first-time users: nothing cached yet. Score this request
   // live and kick off the background populate so the next load is fast.
   // This preserves the old behavior exactly (same matchV2, same shape).
@@ -146,7 +164,7 @@ export async function GET(request: Request) {
       // Surfaced for the /matches "Updating your matches…" banner. The page
       // polls /api/match until this becomes null (rescore complete).
       matchScoresPendingSince:
-        profileRow.matchScoresPendingSince?.toISOString() ?? null,
+        pendingSince?.toISOString() ?? null,
       exploreEvery: explore ? exploreEvery : 0,
       matches,
     },
@@ -179,9 +197,9 @@ function shapeRow(r: CachedShapeInput, m: MatchResult, explore: ((m: MatchResult
       (b.status === "strong" || b.status === "partial") &&
       (b.rfpPhrase || b.profileClaim),
   );
-  const gapRow = m.breakdown.find(
-    (b) => b.status === "missing" || b.status === "weak",
-  );
+  // Most agencies are new to a vendor, so name that gap only when it's the only one.
+  const gaps = m.breakdown.filter((b) => b.status === "missing" || b.status === "weak");
+  const gapRow = gaps.find((b) => b.category !== "Agency") ?? gaps[0];
   const status = r.pipelineStatus ?? "none";
 
   return {

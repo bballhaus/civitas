@@ -17,11 +17,9 @@ Companion to [Matching-Values.md](Matching-Values.md) and [webscraping/v2/COVERA
 >
 > Built differently:
 >
-> - **Matching (§ 9).** Specialty and capability are scored from NAICS
->   codes and a curated substitutes matrix, not from embedding
->   similarity. Voyage embeddings (§ 8) are still generated and stored,
->   but [matching-v2.ts](../front_end/src/lib/matching-v2.ts) does not
->   read them. The production matcher is described in
+> - **Matching (§ 9).** Capability is scored from NAICS codes and a curated
+>   substitutes matrix. Specialty is scored from the Voyage embeddings
+>   (§ 8), without the per-source confidence. The production matcher is described in
 >   [Matching-Algorithm-v2.md](Matching-Algorithm-v2.md).
 > - **Incumbent state machine (§ 10).** Only the text-extraction path
 >   is implemented. The award-history paths are stubbed.
@@ -98,7 +96,7 @@ RFPs from different sources have radically different completeness, and matching 
 
 1. **Hard gates fire only on non-empty data.** A PlanetBids RFP with `licenses_required: []` does not mean the RFP has no license requirement — the PDFs are gated. Empty must be treated as unknown.
 2. **Incumbent signal is source-routed, not unified.** Different sources surface incumbency through different fields. See § 10 for the state machine.
-3. **Embedding quality varies by source.** BidSync gives us only the title; Cal eProcure gives title + description + attachment text. Semantic-only matches on thin sources should carry lower confidence. *As built: the matcher does not use embeddings (§ 9.4), so this does not apply today. The same concern shows up as NAICS tag quality: thin sources get their NAICS codes from an LLM reading the title and description.*
+3. **Embedding quality varies by source.** BidSync gives us only the title; Cal eProcure gives title + description + attachment text. Semantic-only matches on thin sources should carry lower confidence. *As built: the Specialty scorer uses embeddings without a per-source confidence (§ 9.4). The same concern shows up as NAICS tag quality: thin sources get their NAICS codes from an LLM reading the title and description.*
 4. **Match output must include `data_quality`.** UI surfaces "limited data" vs. "full requirements available" so users know how to weight the score.
 5. **License-class hard gate is currently a Cal-eProcure-only mechanism.** Until PlanetBids documents are unblocked, license requirements on PlanetBids events are unknown — bonus signals at best, never disqualifiers. *As built: the gate fires for any source whose RFP carries `licenses_required` (Cal eProcure, OpenGov, SAM.gov, and description-derived requirements elsewhere). It is not tied to a source id.*
 
@@ -614,7 +612,7 @@ CREATE TABLE rfp_cache (
     winning_bid_cents        BIGINT,
     winning_vendor_fingerprint TEXT,   -- never populated; no vendor index yet
 
-    -- Semantic embedding (stored; not read by the matcher today)
+    -- Semantic embedding (read by the matcher's Specialty scorer)
     embedding                vector(1024),
 
     naics_critiqued_at       TIMESTAMPTZ,  -- added (0011): when the Sonnet critic last audited the NAICS tags
@@ -974,12 +972,13 @@ Replaces [rfp-matching.ts](../front_end/src/lib/rfp-matching.ts) entirely.
 
 > **As built.** The matcher is
 > [matching-v2.ts](../front_end/src/lib/matching-v2.ts)
-> (`MODEL_VERSION = "matching-v2.1"`, `WEIGHTS_VERSION = "hand-tuned-1"`).
+> (`MODEL_VERSION = "matching-v2.2"`, `WEIGHTS_VERSION = "hand-tuned-2"`).
 > It keeps the shape designed here: hard gates that only fire on known
 > data, range scorers, a parallel sub track, a separate win
 > probability, per-category citations and a `data_quality` summary.
-> The semantic stage was replaced. Specialty and capability are scored
-> from NAICS codes, using a curated substitutes matrix
+> The semantic stage changed. Specialty is scored by embedding
+> ([scope-similarity.ts](../front_end/src/lib/scope-similarity.ts)) and
+> capability from NAICS codes, using a curated substitutes matrix
 > ([naics-similarity.ts](../front_end/src/lib/naics-similarity.ts),
 > `src/data/naics-substitutes.json`), and the weights changed to match.
 > Each subsection below keeps the original design and then says what
@@ -1037,11 +1036,12 @@ match(profile, rfp) →
 > - **Set-aside lockout.** Qualifying for any one listed set-aside is
 >   enough. A partial set-aside does not restrict who can bid. If one
 >   of the labels cannot be read, the gate does not fire.
-> - **Hard work area.** Uses
+> - **Travel limit (was hard work area).** Uses
 >   [geo-matching.ts](../front_end/src/lib/geo-matching.ts): California
 >   city → county → metro hierarchy, plus `radius_miles` by Haversine
 >   distance. A location that cannot be placed is `unrecognized`, not
->   a failure. A preferred (non-hard) area does not satisfy a hard limit.
+>   a failure. The limit covers the whole
+>   work area list, not single rows.
 > - **Past government experience.** Fails when `gov_experience` is
 >   empty or only `none`.
 > - **NAICS capability (added).** When both sides have codes, the
@@ -1113,18 +1113,18 @@ def score_complexity(rfp_complexity_tier, pref):
 
 ### 9.4 Stage 3 — Semantic matches (source-aware)
 
-> **As built: not implemented.** Nothing below runs. The two
-> categories are scored from NAICS codes:
+> **As built: different.** The code below doesn't run. Instead:
 >
-> - **Capability** (weight 0.40). For the vendor's NAICS codes, take
+> - **Capability** (weight 0.35). For the vendor's NAICS codes, take
 >   the best substitutability against the RFP's primary code and the
 >   best against any secondary code, then combine as
->   `0.75 × primary + 0.25 × secondary`. Status is strong at 0.85,
+>   `0.75 × primary + 0.25 × secondary`, never less than `primary`. Status is strong at 0.85,
 >   partial at 0.55, weak at 0.30, otherwise missing (scored 0.1).
 >   Neutral when either side has no codes.
-> - **Specialty** (weight 0.10). 1.0 when one of the vendor's NAICS
->   codes appears in the RFP's list, neutral otherwise. It is a boost
->   when present and never a penalty.
+> - **Specialty** (weight 0.20). Mean-centered cosine between the RFP's
+>   embedding and the vendor's closest specialty or capability
+>   ([scope-similarity.ts](../front_end/src/lib/scope-similarity.ts)).
+>   Neutral when either side has no embedding.
 >
 > RFP codes come from the scraper's enrichment, a Haiku tagger that
 > runs in the cache sync
@@ -1596,7 +1596,7 @@ GET | POST /api/contracts, POST /api/contracts/extract, POST /api/profile/extrac
 | 2 | 1 week | Onboarding flow shipped | Done (ten screens) |
 | 3 | 1–2 weeks | Claude SDK migration, classifier, targeted extractors, review screen | Done; low-confidence confirmation not built (§ 6.3) |
 | 4 | 2 days | PII redaction layer | Done |
-| 5 | 2–3 weeks | Embeddings + matching v2 algorithm with source-aware scoring + incumbent state machine | Done differently: NAICS-based scoring, embeddings stored but unused, incumbent text path only (§ 8–10) |
+| 5 | 2–3 weeks | Embeddings + matching v2 algorithm with source-aware scoring + incumbent state machine | Done differently: NAICS-based scoring, embeddings used for Specialty, incumbent text path only (§ 8–10) |
 | 6 | 1 week | Match UI rewrite (citations, prime/sub tracks, data_quality badges, incumbent chips) | Done at `/matches` |
 | 7 (parallel, in webscraping) | ongoing | Vendor fingerprint dedup, `incumbent_vendor` extension to other sources, Lambda fixes | Vendor dedup not started. `incumbent_vendor` extraction now runs for any source with attachments or a long enough description. LA is covered by `la_ramp`; SF is disabled |
 

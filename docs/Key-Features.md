@@ -145,8 +145,8 @@ persists immediately; the user can leave and resume.
 5. Licenses: typed by class (CSLB A / B / C-XX, and others), with
    optional number and expiry
 6. Certifications: hard vs soft
-7. Geography: cities / counties / metros, with a hard flag and an
-   optional radius
+7. Geography: the cities they work in, with an optional travel
+   limit (miles outside those places)
 8. Scope & duration: `scope_min_usd`, `scope_max_usd`, duration
    preference, complexity preference
 9. Capacity & history: prime-vs-sub posture, government experience
@@ -529,7 +529,7 @@ notes are in [Matching-Finetuning](Matching-Finetuning).
   report. With `--save` it stores the posterior in
   `match_weight_posteriors`. Promoting learned weights is a manual
   edit of `WEIGHTS` in `lib/matching-v2.ts` (currently
-  `WEIGHTS_VERSION = "hand-tuned-1"`).
+  `WEIGHTS_VERSION = "hand-tuned-2"`).
 - **Exploration.** When `matching.exploreEvery` in
   `civitas.config.json` is above 3, one slot in every that many on the
   default-sorted `/matches` list goes to an RFP that ranks well under

@@ -513,6 +513,18 @@ export function matchWorkAreas(
       continue;
     }
 
+    // The other way round: the RFP names only a region, and this area is in it.
+    if (rfpPlace.region && !rfpPlace.county && areaPlace.county?.regions.includes(rfpPlace.region)) {
+      consider({
+        matched: true,
+        strength: "nearby",
+        score: 0.65,
+        matchedArea: area,
+        detail: `${area.name} is part of ${rfpLocation}, but the RFP doesn't say where in it the work is.`,
+      });
+      continue;
+    }
+
     // 6. Default nearby Haversine check (35mi for city work areas without radiusMiles)
     if (areaPlace.coord && rfpPlace.coord) {
       const miles = Math.round(haversineMiles(areaPlace.coord, rfpPlace.coord));
@@ -590,16 +602,30 @@ export function matchableLocation(
 }
 
 /**
- * Whether an RFP falls inside a "won't work outside these" limit. Nearby and
- * same-county matches are fine for scoring but not here: a hard limit on
- * Oakland must not let Fremont through. They only count when the vendor set a
- * radius, or when the RFP names no city, so it could still be in theirs.
+ * The vendor's travel limit: "I won't go more than X miles outside the places
+ * I listed." It covers the whole list. Rows store it as isHard + radiusMiles,
+ * and older profiles set those city by city, so any limited row turns it on
+ * for all of them, with the widest radius. Null when there is no limit.
  */
-export function isWithinHardWorkAreas(rfpLocation: string, hardAreas: GeoWorkArea[]): boolean {
+export function travelLimit(
+  areas: Pick<GeoWorkArea, "isHard" | "radiusMiles">[],
+): { radiusMiles: number } | null {
+  const limited = areas.filter((a) => a.isHard);
+  if (limited.length === 0) return null;
+  return { radiusMiles: Math.max(...limited.map((a) => a.radiusMiles ?? 0)) };
+}
+
+/**
+ * Whether an RFP is in one of the vendor's places or within `radiusMiles` of
+ * one. Nearby and same-county matches are fine for scoring but not here: a
+ * limit of Oakland, 0 miles, must not let Fremont through. They only count when
+ * the RFP names no city, so it could still be in range.
+ */
+export function isWithinTravelLimit(rfpLocation: string, areas: GeoWorkArea[], radiusMiles: number): boolean {
   const rfpHasCity = Boolean(resolveCaliforniaPlace(rfpLocation).city);
-  return hardAreas.some((area) => {
-    const geo = matchWorkAreas(rfpLocation, [area]);
-    if (!geo.matched) return false;
-    return geo.strength !== "nearby" || Boolean(area.radiusMiles) || !rfpHasCity;
+  return areas.some((area) => {
+    const inside = matchWorkAreas(rfpLocation, [{ ...area, radiusMiles: null }]);
+    if (inside.matched && (inside.strength !== "nearby" || !rfpHasCity)) return true;
+    return radiusMiles > 0 && matchWorkAreas(rfpLocation, [{ ...area, radiusMiles }]).matched;
   });
 }

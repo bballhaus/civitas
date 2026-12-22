@@ -19,7 +19,7 @@ follows the code and says so.
 |---|---|---|
 | Where it runs | Client-side, in the browser | Server-side. Scores are computed in the background and cached in `match_state`; `/api/match` reads the cache |
 | Treatment of missing RFP data | Counted as 0 | Treated as **unknown**; the gate is skipped and the category is left out of the average |
-| Specialty / capability match | Synonym-Jaccard on tokens | NAICS codes. Capability uses a curated substitutability matrix ([`lib/naics-similarity.ts`](../front_end/src/lib/naics-similarity.ts)); Specialty is an exact code overlap |
+| Specialty / capability match | Synonym-Jaccard on tokens | NAICS codes and embeddings. Capability uses a curated NAICS substitutability matrix ([`lib/naics-similarity.ts`](../front_end/src/lib/naics-similarity.ts)); Specialty compares the work itself by embedding |
 | Eligibility model | One disqualifier check (clearance, set-aside) | Six hard gates; a failed gate zeroes the prime score and the RFP is shown on the **sub** track if it qualifies there |
 | Win signal | Score only | Score + separate `winProbability`, reduced when an incumbent vendor was extracted from the RFP |
 | Explanation | "matched tokens" lists | Per-category detail text, plus a citation where the scorer has one |
@@ -56,9 +56,10 @@ category breakdown is still returned.
 ## Hard gates
 
 Each gate fires **only when the RFP exposes the relevant field**. An
-empty field means "we don't know," not "no requirement." All six gates
-have the same effect: `primeEligible` becomes false. No gate blocks the
-sub track; sub eligibility is decided separately (see
+empty field means "we don't know," not "no requirement." Any failed
+gate makes `primeEligible` false. Only the travel limit also blocks
+the sub track, since the vendor won't travel there in any role; the
+other five leave sub eligibility to be decided separately (see
 [Sub track](#sub-track)).
 
 | Gate | RFP field | Fails when |
@@ -66,7 +67,7 @@ sub track; sub eligibility is decided separately (see
 | License class | `rfp_cache.licenses_required`, or the wording in `raw.licenses_required` for rows synced before that column was filled | The vendor holds none of the classes an entry accepts |
 | Certifications | `rfp_cache.certifications_required` | A recognized certification is required and the vendor holds neither it nor one that satisfies it |
 | Set-aside | `rfp_cache.set_aside_lockout` | The vendor qualifies for none of the listed set-asides, and every one of them is readable |
-| Hard work area | `rfp_cache.location` (falling back to the agency), against profile `work_areas` rows with `is_hard = true` | The location can be placed and is outside every hard area |
+| Travel limit | `rfp_cache.location` (falling back to the agency), against profile `work_areas` rows with `is_hard = true` | The location can be placed and is outside the limit |
 | Past gov experience | `rfp_cache.requires_past_gov_exp = true` | `profiles.gov_experience` is empty or only `none` |
 | Industry (NAICS) | `rfp_cache.naics_codes` | No profile NAICS code reaches 0.5 substitutability against the RFP's primary code |
 
@@ -136,25 +137,32 @@ Qualifying for **any one** listed set-aside is enough.
   gate does **not** fail. The unreadable one might be the one they
   meet, so the whole list goes to `requirementsToCheck`.
 
-### Hard work area
+### Travel limit
 
-Applies only when the profile has at least one work area marked
-`is_hard` and the RFP has a location.
+The travel limit is one setting for the whole work area list: "I won't
+travel more than X miles outside these places." It is stored on each
+`work_areas` row as `is_hard` and `radius_miles`. `travelLimit` reads
+them as one, so on older profiles where only some rows were marked, it
+applies to every row with the widest radius. Off by default.
 
 1. Pick the location to match on (`matchableLocation` in
    [`lib/geo-matching.ts`](../front_end/src/lib/geo-matching.ts)): the
    RFP's own location if it names a California city, county or region
    or another state; otherwise the agency, if it is a "City of",
    "Town of" or "County" agency that can be placed.
-2. If a location was found, it must fall inside a **hard** area
-   (`isWithinHardWorkAreas`). Preferred (non-hard) areas are ignored
-   here. "Nearby" and same-county matches, which are fine for scoring,
-   only count when the vendor set a radius on that area or the RFP
-   names no city. A hard limit on Oakland does not let Fremont through.
+2. If a location was found, it must be in a listed place or within the
+   radius of one (`isWithinTravelLimit`). Distance is measured between
+   the centers of the two places. Same-county matches, which are fine
+   for scoring, only count when the RFP names no city: Oakland at 0
+   miles does not let Fremont through. An RFP that says only "Bay Area"
+   is kept if a listed place is in the Bay Area.
 3. If nothing can be placed ("City Hall", a street name, plain
    "California"), the gate does not fail. Unless the text directly
-   matches a hard area, the RFP is flagged with
+   matches a listed place, the RFP is flagged with
    `Work location: <text>` in `requirementsToCheck`.
+
+An RFP outside the limit is `not_eligible`: prime and sub scores are both
+0, and so is Location.
 
 ### Industry (NAICS)
 
@@ -181,13 +189,13 @@ Weights (`WEIGHTS` in `matching-v2.ts`, sum 1.0):
 
 | Category | Weight | Scorer |
 |---|:-:|---|
-| Capability | 0.40 | NAICS substitutability. Best match of any profile code against the RFP's first code × 0.75, plus best match against any other RFP code × 0.25. ≥0.85 strong, ≥0.55 partial, ≥0.30 weak; below that the score is fixed at 0.1 |
-| Scope | 0.15 | `estimated_value_usd` against the profile's min/max. In band 1.0; below half the minimum or above 1.5× the maximum 0.2; otherwise 0.6 |
-| Specialty | 0.10 | 1.0 when a profile NAICS code is also one of the RFP's codes. Otherwise unknown, never a penalty |
-| Complexity | 0.10 | Tier inferred from `deliverables` count + 2 × NAICS count (≥8 complex, ≥3 moderate, else simple). `simple_only` scores 1.0 on simple and 0.1 otherwise; `any` and `any_with_subs` score 1.0 |
-| Agency | 0.10 | Substring match on agency name against `agency_relationships`. Prime with strength ≥4 scores 1.0, other prime 0.7, sub 0.5, anything else 0.2. No relationship is unknown, not a penalty |
-| Location | 0.10 | `matchWorkAreas` against all work areas, hard or not (see below). No match scores 0 |
-| Duration | 0.05 | Months parsed from the description ("18 months", "2 years"). With a `short` preference: ≤6 months 1.0, ≤12 months 0.6, longer 0.2. Other preferences score 1.0 |
+| Capability | 0.35 | NAICS substitutability. Best match of any profile code against the RFP's first code × 0.75, plus best match against any other RFP code × 0.25, and never less than the first-code match alone. ≥0.85 strong, ≥0.55 partial, ≥0.30 weak; below that the score is fixed at 0.1 |
+| Scope | 0.15 | `estimated_value_usd` against the profile's min/max. In band 1.0, and no maximum means no upper limit; below half the minimum or above 1.5× the maximum 0.2; otherwise 0.6 |
+| Specialty | 0.20 | How close the RFP's scope is to the nearest specialty or capability on the profile, by embedding (see below). ≥0.7 strong, ≥0.4 partial, ≥0.15 weak |
+| Complexity | 0.05 | Tier inferred from `deliverables` count + 2 × NAICS count (≥8 complex, ≥3 moderate, else simple). `simple_only` scores 1.0 on simple and 0.1 otherwise; `any` and `any_with_subs` are unknown: being open to everything says nothing about the RFP |
+| Agency | 0.10 | Substring match on agency name against `agency_relationships`. Prime with strength ≥4 scores 1.0, other prime 0.7, sub 0.5, anything else 0.2. An agency that isn't on the list scores 0; an empty list is unknown |
+| Location | 0.10 | `matchWorkAreas` against all work areas (see below). No match, or outside the travel limit, scores 0 |
+| Duration | 0.05 | Months parsed from the description ("18 months", "2 years"). With a `short` preference: ≤6 months 1.0, ≤12 months 0.6, longer 0.2. Other preferences are unknown |
 
 A category returns a null score ("neutral") when either side lacks the
 data: no NAICS codes, no disclosed value, no scope preference, no
@@ -195,14 +203,18 @@ location, and so on. Null categories are dropped from both the
 numerator and the denominator:
 
 ```
-average = Σ(score × weight) / Σ(weight)      over categories with a score
+average = Σ(score × weight) / max(Σ(weight), 0.5)      over categories with a score
 score   = round(clamp(average + softBonus, 0, 1) × 100)
 ```
 
-Two consequences worth knowing. An RFP with a single NAICS code and an
-exact match scores 0.75 on Capability ("partial"), because the 0.25
-secondary share has nothing to match. And an RFP where only one
-category is known gets that category's score as its total.
+The 0.5 floor is `MIN_KNOWN_WEIGHT`. When the known categories carry
+less than half the total weight, the shortfall counts as zero, so an
+RFP where only Complexity is known tops out at 10, not 100. Capability
+plus Specialty reach the floor on their own. The sub track uses the same
+floor, and the RFP page says when it applies (`isThinlyScored`).
+
+An exact match on the RFP's primary NAICS code always scores 1.0 on
+Capability. Secondary codes can add credit but never take it away.
 
 **Location scores** (`matchWorkAreas`, best across the vendor's areas):
 
@@ -217,18 +229,40 @@ category is known gets that category's score as its total.
 | Area is a city in the same county as the RFP | 0.85 |
 | Outside the radius, but the RFP names only a county and it is the area's county | 0.8 |
 | Within 35 miles of an area with no radius set | 0.75 |
-| Same metro region | 0.65 |
+| Same metro region, or the RFP names only a region the area is in | 0.65 |
 
 ≥0.85 is strong, ≥0.6 partial, below that weak. If the stated location
 doesn't match and neither it nor the agency can be placed, Location is
 unknown instead of 0.
 
-**Soft-certification bonus.** `softCertBonus` adds 0.05 per held
-certification named in `raw.preferred_certs`, up to 0.15. Nothing in
-the scraper or the cache populator writes `preferred_certs` today, so
-the bonus is 0 in practice.
+**Specialty.** `scoreSpecialty` compares the RFP's embedding with each
+specialty and capability on the profile and keeps the closest
+([`lib/scope-similarity.ts`](../front_end/src/lib/scope-similarity.ts)).
+NAICS 237990 covers levees, dredging and marinas alike; Capability
+scores the code, Specialty scores the work.
 
-## Embeddings (computed, not scored)
+- Raw cosine puts related and unrelated pairs all between 0.55 and 0.75.
+  Subtracting the average vector of each side first
+  (`src/data/embedding-means.json`) removes what they share.
+- The centered cosine then maps to a score: 0.10 or less is 0, 0.40 or
+  more is 1. Set from 513 RFPs against a quarter of the NAICS titles
+  (2026-12-21): 90% of unrelated pairs fall below 0.09, and the closest
+  tenth of same-industry pairs are above 0.42.
+- After changing the embedding model or `buildRfpEmbeddingText`, rerun
+  `scripts/embedding-means.ts`, recheck those two cutoffs and bump
+  `MODEL_VERSION`.
+
+**Advantages.** `findAdvantages` adds a bonus for credentials that thin
+out the competition, up to 0.15 in total. It raises the prime score and
+win probability, and the RFP page lists each one.
+
+| Advantage | Bonus |
+|---|:-:|
+| The vendor's own certification meets a set-aside or preference the RFP lists (partial ones count) | 0.05 |
+| The RFP requires a specialty `C-` license the vendor holds. A, B and DIR don't count, nor does "A or C-12" | 0.03 |
+| Each held certification named in `raw.preferred_certs` (nothing writes this field today) | 0.05 |
+
+## Embeddings
 
 [`lib/embeddings.ts`](../front_end/src/lib/embeddings.ts) embeds
 specialties, capabilities and RFPs with Voyage-3-large (1024
@@ -236,13 +270,13 @@ dimensions) and stores the vectors in pgvector columns. The RFP text is
 built from labeled sections: title, scope summary, description,
 deliverables, NAICS titles and the attachment summary. Embeddings are
 refreshed after each scrape sync, after a critic correction, and when a
-specialty or capability is added.
+specialty or capability is added. A full rescore of a user also fills in
+any of theirs that are missing, then scores again.
 
-`matchV2` does not read them, and no other scoring path does either.
-The spec's cosine-similarity match with per-source confidence
-multipliers (Architecture-v2 § 9.4) is not implemented; the NAICS
-scorers above do that job. The same embedding helper is used offline to
-propose candidate pairs for the NAICS substitutes matrix
+The Specialty scorer reads them. Without an embedding on either side,
+Specialty is unknown. The per-source confidence multipliers in
+Architecture-v2 § 9.4 are not implemented. The same embedding helper is
+used offline to propose candidate pairs for the NAICS substitutes matrix
 (`scripts/naics-substitutes/`).
 
 ## Incumbent
@@ -276,9 +310,10 @@ Always computed, with its own breakdown:
 | Location | 0.25 | Same scorer |
 | Agency | 0.10 | Same scorer |
 
-`subEligible` is true when at least one of those four rows is strong or
-partial. No hard gate applies, there is no soft bonus, and the
-incumbent multiplier is not applied.
+`subEligible` is true when Capability, Location or Agency is strong or
+partial. Specialty alone doesn't count. The only hard gate that applies
+is the travel limit, which makes the vendor ineligible with a score of
+0. There is no soft bonus, and the incumbent multiplier is not applied.
 
 ## Output
 
@@ -317,8 +352,8 @@ incumbent multiplier is not applied.
   "gateFailures": [],
   "requirementsToCheck": [],
   "softBonus": 0,
-  "weightsVersion": "hand-tuned-1",
-  "modelVersion": "matching-v2.1"
+  "weightsVersion": "hand-tuned-2",
+  "modelVersion": "matching-v2.2"
 }
 ```
 
@@ -333,7 +368,7 @@ a prospective-bidder or bid count. Both → `full`, only the first →
 `requirements_only`, only the second → `market_intel_only`, neither →
 `thin`.
 
-`requirementsToCheck`, `softBonus`, `weightsVersion` and `modelVersion`
+`requirementsToCheck`, `advantages`, `softBonus`, `weightsVersion` and `modelVersion`
 are absent on results cached before those fields existed.
 
 ## Source visibility
@@ -363,7 +398,7 @@ results are cached in `match_state`:
 
 The rescore worker
 ([`lib/match-rescore.ts`](../front_end/src/lib/match-rescore.ts)) is
-the **sole writer** of the cached columns. It scores RFPs with a future
+the **sole module that writes** the cached columns. It scores RFPs with a future
 deadline from visible sources.
 
 Read paths:
@@ -372,8 +407,12 @@ Read paths:
   cached rows at all, it scores live for that request, sets
   `profiles.match_scores_pending_since`, and runs a full rescore after
   the response.
-- `GET /api/match/[rfpId]` returns the cached result, or scores live
-  if that one row is missing. It does not queue a rescore.
+  If any row was scored by an older `MODEL_VERSION` or
+  `WEIGHTS_VERSION`, it returns the old scores, sets the same flag and
+  rescores that user after the response.
+- `GET /api/match/[rfpId]` always scores live, so the score agrees with
+  the eligibility rows. If the cached result differs, it is replaced
+  after the response.
 
 Rescore triggers:
 
@@ -384,7 +423,7 @@ Rescore triggers:
   While the user is still in onboarding the rescore is skipped; Finish
   runs it once.
 - The scrape sync (`/api/cron/sync-rfp-cache`), for RFPs refreshed in
-  that run, after tagging and embedding.
+  that run plus any older RFPs it tagged, after tagging and embedding.
 - A Sonnet critique that changes NAICS tags (which also nulls the
   embedding so it is recomputed first).
 - A full rebuild via `POST /api/cron/rebuild-match-state`. Run this
@@ -430,10 +469,10 @@ directed on purpose. A general contractor (236220) can cover plumbing
 
 A breakdown row may carry:
 
-- `rfpPhrase` — what the RFP side of the match was. For Capability and
-  Specialty this is the NAICS code and title, not a quote from the RFP.
-- `profileClaim` — the profile value that matched: a NAICS code, an
-  agency relationship, or a work area.
+- `rfpPhrase` — what the RFP side of the match was. For Capability this
+  is the NAICS code and title, and for Specialty the RFP's title.
+- `profileClaim` — the profile value that matched: a NAICS code, a
+  specialty or capability, an agency relationship, or a work area.
 - `profileClaimSource` — reserved for the contract that evidenced the
   claim. No scorer sets it yet.
 
@@ -459,8 +498,8 @@ weak?"
 
 Every card a user sees and every action they take is logged to
 `match_impressions` and `match_outcomes`, stamped with
-`WEIGHTS_VERSION` (`hand-tuned-1`) and `MODEL_VERSION`
-(`matching-v2.1`). A Bayesian choice model can fit weights to that log
+`WEIGHTS_VERSION` (`hand-tuned-2`) and `MODEL_VERSION`
+(`matching-v2.2`). A Bayesian choice model can fit weights to that log
 (`npm run weights:train`). See
 [Matching Fine-Tuning](Matching-Finetuning) for how it works.
 

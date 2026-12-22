@@ -66,11 +66,13 @@ export async function POST(request: Request) {
     // never fail the cron — embeddings still run on whatever the populator
     // wrote, and the next sync will retry the un-tagged rows.
     let rowsTagged = 0;
+    let taggedIds: string[] = [];
     let lowConfidence = 0;
     let tagError: string | null = null;
     try {
       const tagResult = await tagUntaggedRfps();
       rowsTagged = tagResult.tagged;
+      taggedIds = tagResult.taggedIds;
       lowConfidence = tagResult.lowConfidence;
     } catch (err) {
       if (err instanceof TaggerConfigError) {
@@ -103,9 +105,9 @@ export async function POST(request: Request) {
     // Background rescore: new/updated RFPs should appear in every user's
     // cached match_state. Runs after the response is returned so the Lambda
     // can hold the timeout for the populator + embed work above.
-    if (mirror.rowsUpserted > 0) {
+    if (mirror.rowsUpserted > 0 || taggedIds.length > 0 || totalEmbedded > 0) {
       after(async () => {
-        await rescoreRfpsRefreshedSince(syncStartedAt);
+        await rescoreRfpsRefreshedSince(syncStartedAt, taggedIds);
       });
     }
 
