@@ -1897,6 +1897,43 @@ class TestDispatchQueue:
         for entry in seed["queue"]:
             assert "delay_before_start" not in entry
 
+    def test_run_all_sends_sam_gov_through_batches(self):
+        """SAM.gov timed out as one full scrape, so mode=all must queue it as
+        a batched single-site entry, never inside a multi-site batch."""
+        import unittest.mock as mock
+        from webscraping.v2.deploy import lambda_handler
+        from webscraping.v2.models import SiteConfig, ScraperType
+
+        registry = {
+            "sam_gov_ca": SiteConfig(
+                site_id="sam_gov_ca", name="SAM.gov", url="https://sam.gov",
+                scraper_type=ScraperType.STRUCTURED,
+            ),
+            "la_ramp": SiteConfig(
+                site_id="la_ramp", name="LA RAMP", url="https://example.gov",
+                scraper_type=ScraperType.STRUCTURED,
+            ),
+        }
+        fired = []
+        with mock.patch.dict(
+            "webscraping.v2.orchestrator.runner.SITE_REGISTRY", registry, clear=True
+        ), mock.patch.object(
+            lambda_handler, "_invoke_async", side_effect=lambda c, p: fired.append(p)
+        ):
+            lambda_handler._handle_run_all(
+                {"mode": "all", "skip_enrich": False}, self._make_context()
+            )
+
+        queue = fired[0]["queue"]
+        sam = [e for e in queue if e.get("site_id") == "sam_gov_ca"]
+        assert len(sam) == 1
+        assert sam[0]["batch_offset"] == 0
+        assert sam[0]["batch_size"] == 50
+        for entry in queue:
+            listed = entry.get("sites", []) + entry.get("remaining_sites", [])
+            assert "sam_gov_ca" not in listed
+        assert any("la_ramp" in e.get("sites", []) for e in queue)
+
 
 class TestReenrichSkip:
     """The runner short-circuits Haiku calls for events whose attachment

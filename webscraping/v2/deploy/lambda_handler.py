@@ -776,14 +776,20 @@ def _handle_run_all(event, context):
         and not sid.startswith("bidsync_")
         and not sid.startswith("planetbids_")
         and not sid.startswith("opengov_")
+        and not sid.startswith("sam_gov")
         and sid not in spec_driven_sites
     ]
+    # SAM.gov returns 200+ bids that each get AI enrichment. One full scrape
+    # ran past the 15-minute limit and saved nothing (2026-12-21), so it goes
+    # through the batched single-site chain instead.
+    sam_gov_sites = [s for s in all_sites if s.startswith("sam_gov")]
 
     # Per-source batch sizes — tuned so a single Lambda invocation comfortably
     # scrapes one batch within the 15-min budget.
     PLANETBIDS_BATCH_SIZE = 5
     OPENGOV_BATCH_SIZE = 6
     SPEC_DRIVEN_BATCH_SIZE = 8
+    SAM_GOV_BATCH_SIZE = 50
 
     queue: list[dict] = []
 
@@ -824,6 +830,14 @@ def _handle_run_all(event, context):
             "skip_enrich": skip_enrich,
         })
 
+    for site_id in sam_gov_sites:
+        queue.append({
+            "site_id": site_id,
+            "batch_offset": 0,
+            "batch_size": SAM_GOV_BATCH_SIZE,
+            "skip_enrich": skip_enrich,
+        })
+
     if agentic_sites:
         first_batch = agentic_sites[:1]
         remaining = agentic_sites[1:]
@@ -859,6 +873,7 @@ def _handle_run_all(event, context):
             "planetbids_portals": len(planetbids_sites),
             "opengov_portals": len(opengov_sites),
             "spec_driven_portals": len(spec_driven_sites),
+            "sam_gov_portals": len(sam_gov_sites),
             "agentic_portals": len(agentic_sites),
             "note": (
                 "Queue handed off to dispatch_queue handler; portals will "
