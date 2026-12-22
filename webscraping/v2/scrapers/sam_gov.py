@@ -521,7 +521,19 @@ class SAMGovScraper(BaseScraper):
         max_pages = max(1, -(-self._max_events // page_limit))
         for page_index in range(max_pages):
             page_params = {**params, "offset": page_index}
-            data = await self._request_page(page_params)
+            try:
+                data = await self._request_page(page_params)
+            except Exception as e:
+                # Page 0 failing means SAM.gov can't be read at all. A later
+                # page failing (often the daily quota) shouldn't cost this
+                # batch the pages it already has; batches that need the
+                # missing page will ask SAM.gov for it themselves.
+                if page_index == 0:
+                    raise
+                logger.warning(
+                    f"[{self.source_id}] Snapshot stopped at page {page_index}: {e}"
+                )
+                break
             rows = data.get("opportunitiesData") or []
             if not rows:
                 break
@@ -542,7 +554,14 @@ class SAMGovScraper(BaseScraper):
             if cached is not None:
                 logger.info(f"[{self.source_id}] Using cached page {params['offset']}")
                 return cached
-        return await self._request_page(params)
+        data = await self._request_page(params)
+        if self.use_page_cache and data.get("opportunitiesData"):
+            # Filling a gap in the snapshot, so the next batch doesn't spend
+            # another request on the same page.
+            await asyncio.to_thread(
+                self._write_cached_page, self._page_cache_key(params), data
+            )
+        return data
 
     async def scrape(self) -> AsyncIterator[RawScrapedEvent]:
         api_key = self._get_api_key()

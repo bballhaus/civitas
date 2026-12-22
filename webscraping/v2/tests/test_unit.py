@@ -2840,6 +2840,41 @@ class TestSAMGovScraper:
                           use_page_cache=True), page, s3)
         assert calls == [0, 1]
 
+    def test_sam_gov_snapshot_keeps_first_batch_when_later_page_fails(self):
+        """Running out of quota on page 1 must not fail the batch that only
+        needs page 0, and the next batch saves page 1 once it gets it."""
+        import asyncio
+        import unittest.mock as mock
+        from webscraping.v2.scrapers.sam_gov import SAMGovScraper
+
+        cfg, page, s3 = self._sam_page_cache_setup()
+        calls = []
+
+        def quota_out_on_page_1(url, params):
+            calls.append(params["offset"])
+            if params["offset"] == 1:
+                raise RuntimeError("SAM.gov request failed: 429")
+            return page[params["offset"]]
+
+        scraper = SAMGovScraper(cfg, batch_offset=0, batch_size=2, api_key="k",
+                                use_page_cache=True)
+        with mock.patch.object(scraper, "_request_json", side_effect=quota_out_on_page_1), \
+             mock.patch("webscraping.v2.scrapers.sam_gov.get_s3_client", return_value=s3):
+            first = asyncio.run(scraper.run())
+        assert calls == [0, 1]
+        assert [e.source_event_id for e in first] == ["n0", "n1"]
+        assert s3.puts == 1
+
+        second, calls2 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        third, calls3 = self._run_sam(
+            SAMGovScraper(cfg, batch_offset=2, batch_size=2, api_key="k",
+                          use_page_cache=True), page, s3)
+        assert calls2 == [1] and calls3 == []
+        assert [e.source_event_id for e in second] == ["n2"]
+        assert [e.source_event_id for e in third] == ["n2"]
+
     def test_sam_gov_page_cache_off_by_default(self):
         """Full scrapes and direct calls never touch S3 for listing pages."""
         from webscraping.v2.scrapers.sam_gov import SAMGovScraper
