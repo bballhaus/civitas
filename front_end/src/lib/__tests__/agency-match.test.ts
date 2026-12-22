@@ -76,6 +76,14 @@ test("matches either part of a SAM.gov agency, and never a state one", () => {
   assert.equal(worked("Department of Defense", "Dept Of Defense - Navfac Southwest"), true);
   assert.equal(worked("Department of Homeland Security", "Homeland Security, Department Of - Base Alameda"), true);
   assert.equal(worked("NAVFAC Southwest", "Dept Of Defense - Navfac Northwest"), false);
+  const prisons = "Justice, Department Of - Bureau Of Prisons";
+  assert.equal(worked("U.S. Department of Justice", prisons), true);
+  assert.equal(worked("California Department of Justice", prisons), false);
+  assert.equal(worked("CA Dept. of Justice", prisons), false);
+  for (const name of ["Department of State", "State, Department Of", "US Department of State"]) {
+    assert.equal(worked(name, "State, Department Of"), true, name);
+  }
+  assert.equal(worked("Department of State", prisons), false);
   for (const agency of ["Transportation, Department Of", "Justice, Department Of - Bureau Of Prisons"]) {
     assert.deepEqual(matches(agency, "sam_gov_ca"), [], agency);
   }

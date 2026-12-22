@@ -45,10 +45,14 @@ const OTHER_NAMES: Record<string, string[]> = {
   sfo: ["San Francisco Airport", "San Francisco International Airport"],
 };
 
-const FILLER = new Set(["of", "the", "and", "for", "department", "dept", "ca", "calif", "california", "state"]);
+const FILLER = ["of", "the", "and", "for", "department", "dept"];
+const STATE_FILLER = new Set([...FILLER, "ca", "calif", "california", "state"]);
+// On federal jobs "California" means a different agency, and "State" can be the
+// whole name (Department of State).
+const FEDERAL_FILLER = new Set([...FILLER, "us", "usa", "united", "states"]);
 
 /** The words that identify an agency, in a fixed order. Empty if none do. */
-function nameKey(name: string): string {
+function nameKey(name: string, filler = STATE_FILLER): string {
   const words = name
     .toLowerCase()
     .replace(/['’.]/g, "")
@@ -56,7 +60,7 @@ function nameKey(name: string): string {
     .filter(Boolean)
     .map((w) => (w === "rehab" ? "rehabilitation" : w === "sys" ? "system" : w));
   // Only "California State" separates CSU from UC.
-  const kept = words.includes("university") ? words : words.filter((w) => !FILLER.has(w));
+  const kept = words.includes("university") ? words : words.filter((w) => !filler.has(w));
   return [...new Set(kept)].sort().join(" ");
 }
 
@@ -97,16 +101,17 @@ export function isSameAgency(
   // isn't Caltrans.
   if (rfp.sourceId.startsWith("sam_gov")) {
     if (STATE_OR_LOCAL.has(code)) return false;
-    const known = new Set([display, ...namesIn(display)].map(nameKey));
+    const key = (name: string) => nameKey(name, FEDERAL_FILLER);
+    const known = new Set([display, ...namesIn(display)].map(key));
     known.delete("");
-    return [rfpAgency, ...rfpAgency.split(" - ")].some((n) => known.has(nameKey(n)));
+    return [rfpAgency, ...rfpAgency.split(" - ")].some((n) => known.has(key(n)));
   }
 
   // "Caltrans District 4", "UC Davis", "University of California, Davis".
   if (isPartOf(rfpAgency, display.replace(/\s*\(system\)$/i, ""))) return true;
   if (!AMBIGUOUS_CODES.has(code) && isPartOf(rfpAgency, code)) return true;
 
-  const known = new Set([code, ...namesIn(display), ...(OTHER_NAMES[code] ?? [])].map(nameKey));
+  const known = new Set([code, ...namesIn(display), ...(OTHER_NAMES[code] ?? [])].map((n) => nameKey(n)));
   known.delete("");
   return [rfpAgency, ...namesIn(rfpAgency)].some((n) => known.has(nameKey(n)));
 }
