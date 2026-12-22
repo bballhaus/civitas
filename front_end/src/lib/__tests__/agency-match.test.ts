@@ -1,0 +1,44 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { isSameAgency } from "@/lib/agency-match";
+import { COMMON_AGENCIES } from "@/lib/onboarding-data";
+
+/** Onboarding agencies an RFP's agency counts as. */
+const matches = (rfpAgency: string) =>
+  COMMON_AGENCIES.filter((a) => isSameAgency(rfpAgency, { agencyCanonical: a.canonical, agencyDisplay: a.display })).map((a) => a.canonical);
+
+test("recognizes agencies however the portal writes them", () => {
+  const cases: [string, string][] = [
+    ["Department of Transportation", "caltrans"],
+    ["Caltrans District 4", "caltrans"],
+    ["Department of General Services", "dgs"],
+    ["DGS - Statewide Procurement", "dgs"],
+    ["Dept of Corrections & Rehab", "cdcr"],
+    ["Dept of the CA Highway Patrol", "chp"],
+    ["Department of Motor Vehicles", "dmv"],
+    ["Dept of Parks & Recreation", "dpr"],
+    ["Department of Fish & Wildlife", "dfw"],
+    ["State Teachers' Retirement Sys", "calstrs"],
+    ["State Water Resources Control", "swrcb"],
+    ["State Air Resources Board", "carb"],
+    ["Solano County", "solano_county"],
+    ["County of Alameda, CA", "alameda_county"],
+    ["The City of Anaheim", "anaheim_city"],
+  ];
+  for (const [agency, canonical] of cases) assert.deepEqual(matches(agency), [canonical], agency);
+});
+
+test("doesn't confuse agencies with similar names", () => {
+  for (const agency of [
+    "Department of Rehabilitation",
+    "Homeland Security, Department Of - Base Alameda",
+    "State of California",
+  ]) assert.deepEqual(matches(agency), [], agency);
+  assert.deepEqual(matches("Orange County Transportation Authority, CA"), ["octa"]);
+  assert.deepEqual(matches("Metropolitan Transportation Commission (MTC)"), ["mtc"]);
+  assert.deepEqual(matches("City of Los Angeles - Transportation"), ["la_city"]);
+  assert.deepEqual(matches("City of Fresno"), ["fresno_city"]);
+  assert.deepEqual(matches("County of Fresno"), ["fresno_county"]);
+  assert.deepEqual(matches("California State University"), ["csu"]);
+  assert.deepEqual(matches("University of California"), ["uc"]);
+});
